@@ -15,6 +15,7 @@ use std::sync::Mutex;
 
 #[derive(Debug)]
 pub enum StoreError {
+    Forbidden,
     Locked,
     NotFound,
     Invalid,

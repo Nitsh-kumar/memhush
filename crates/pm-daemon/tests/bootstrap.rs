@@ -106,9 +106,21 @@ fn launch_with_chain(root: &Path, chain: &Path) -> (Daemon, BufReader<UnixStream
 }
 
 fn call(client: &mut BufReader<UnixStream>, method: &str, params: Value) -> Value {
+    scoped(client, method, params, None)
+}
+
+fn scoped(
+    client: &mut BufReader<UnixStream>,
+    method: &str,
+    params: Value,
+    session: Option<&str>,
+) -> Value {
     let id = pm_core::Id::new().to_string();
     let mut frame = json!({"v":1,"id":id,"method":method});
     frame["params"] = params;
+    if let Some(session) = session {
+        frame["session"] = json!(session);
+    }
     writeln!(client.get_mut(), "{frame}").unwrap();
     let mut line = String::new();
     client.read_line(&mut line).unwrap();
@@ -430,4 +442,80 @@ fn confirmed_root_must_still_match_before_insertion() {
     std::fs::remove_file(&root).unwrap();
     std::fs::create_dir(&root).unwrap();
     assert_eq!(call(&mut client, "admin.register", request)["ok"], true);
+}
+
+#[test]
+fn local_sessions_are_bound_to_connection_project_and_unlock() {
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let (_daemon, mut admin) = launch(&dir);
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let open = json!({"root":root,"role":"local"});
+    assert_eq!(
+        call(&mut admin, "session.open", open.clone())["error"]["code"],
+        "locked"
+    );
+    assert_eq!(
+        call(&mut admin, "admin.init", json!({"accept_key_loss":true}))["ok"],
+        true
+    );
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    assert_eq!(
+        call(&mut admin, "session.open", open.clone())["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(
+        call(
+            &mut admin,
+            "admin.register",
+            json!({"root":root,"confirmed":true})
+        )["ok"],
+        true
+    );
+    for bad in [
+        json!({"root":root,"role":"adapter","adapter_id":"guess"}),
+        json!({"root":root,"role":"local","project_id":"guess"}),
+        json!({"root":root,"role":"local","adapter_id":"guess"}),
+    ] {
+        assert_eq!(call(&mut admin, "session.open", bad)["ok"], false);
+    }
+    let connect = || {
+        let stream = UnixStream::connect(dir.join("test.sock")).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        BufReader::new(stream)
+    };
+    let mut local = connect();
+    let opened = call(&mut local, "session.open", open.clone());
+    assert_eq!(opened["result"]["generation"], 1);
+    let sid = opened["result"]["session"].as_str().unwrap();
+    let status = |stream: &mut BufReader<UnixStream>, session| {
+        scoped(stream, "memory.status", json!({}), session)
+    };
+    assert_eq!(
+        status(&mut local, Some(sid))["result"],
+        json!({"fact_count":0,"generation":1,"search_modes":[]})
+    );
+    for session in [None, Some("guess")] {
+        assert_eq!(status(&mut local, session)["error"]["code"], "forbidden");
+    }
+    assert_eq!(status(&mut admin, Some(sid))["error"]["code"], "forbidden");
+    assert_eq!(call(&mut local, "session.open", open.clone())["ok"], false);
+    assert_eq!(call(&mut local, "admin.lock", json!({}))["ok"], false);
+    assert_eq!(
+        call(&mut local, "memory.health", json!({}))["result"]["locked"],
+        false
+    );
+    assert_eq!(call(&mut admin, "admin.lock", json!({}))["ok"], true);
+    assert_eq!(status(&mut local, Some(sid))["error"]["code"], "locked");
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    assert_eq!(status(&mut local, Some(sid))["error"]["code"], "forbidden");
+    drop(local);
+    let mut other = connect();
+    assert_eq!(status(&mut other, Some(sid))["error"]["code"], "forbidden");
+    let reopened = call(&mut other, "session.open", open);
+    assert_eq!(reopened["result"]["generation"], 1);
+    assert_ne!(reopened["result"]["session"], sid);
 }

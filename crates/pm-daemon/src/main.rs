@@ -35,14 +35,24 @@ fn main() -> std::io::Result<()> {
         if clients.len() < MAX_CLIENTS {
             let state = Arc::clone(&state);
             clients.push(std::thread::Builder::new().spawn(move || {
-                let _ = handle(&stream, &state);
+                let mut session = None;
+                let _ = handle(&stream, &state, &mut session);
+                if let Some(id) = session
+                    && let Ok(mut guard) = state.lock()
+                {
+                    guard.disconnect(id);
+                }
             })?);
         }
     }
     Ok(())
 }
 
-fn handle(mut stream: &UnixStream, state: &Mutex<State>) -> std::io::Result<()> {
+fn handle(
+    mut stream: &UnixStream,
+    state: &Mutex<State>,
+    session: &mut Option<pm_core::Id>,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
     stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
     let mut line = Vec::new();
@@ -75,7 +85,7 @@ fn handle(mut stream: &UnixStream, state: &Mutex<State>) -> std::io::Result<()> 
         let Ok(mut guard) = state.lock() else {
             return Ok(());
         };
-        let Some(reply) = response(&line, &mut guard) else {
+        let Some(reply) = response(&line, &mut guard, session) else {
             return Ok(());
         };
         let frame = format!("{reply}\n");
@@ -93,8 +103,14 @@ struct Request {
     v: u64,
     id: String,
     method: String,
+    #[serde(default, deserialize_with = "session_id")]
+    session: Option<String>,
     #[serde(deserialize_with = "parameters")]
     params: Value,
+}
+
+fn session_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(input).map(Some)
 }
 
 fn parameters<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Value, D::Error> {
@@ -123,7 +139,7 @@ fn failure(id: &str, code: &str) -> Value {
     json!({"v":1,"id":id,"ok":false,"error":{"code":code}})
 }
 
-fn response(line: &[u8], state: &mut State) -> Option<Value> {
+fn response(line: &[u8], state: &mut State, session: &mut Option<pm_core::Id>) -> Option<Value> {
     // Serde also accepts positional arrays for structs. The wire format requires an object.
     if !line.trim_ascii_start().starts_with(b"{") {
         return None;
@@ -140,10 +156,11 @@ fn response(line: &[u8], state: &mut State) -> Option<Value> {
     if request.v != 1 {
         return Some(failure(id, "unsupported_version"));
     }
-    Some(match state.dispatch(&request.method, &request.params) {
+    Some(match state.dispatch(&request, session) {
         Ok(result) => json!({"v":1,"id":id,"ok":true,"result":result}),
         Err(error) => {
             let code = match error {
+                StoreError::Forbidden => "forbidden",
                 StoreError::Locked => "locked",
                 StoreError::Invalid => "invalid",
                 StoreError::NotFound => "not_found",

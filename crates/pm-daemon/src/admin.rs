@@ -1,5 +1,7 @@
+use pm_core::{Id, Project};
 use pm_store::{DatabaseKey, KeyProvider, StoreError, Vault};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 struct LocalKeys;
@@ -43,6 +45,7 @@ impl KeyProvider for LocalKeys {
 pub struct State {
     dir: PathBuf,
     vault: Option<Vault>,
+    sessions: HashMap<Id, Project>,
 }
 
 impl State {
@@ -50,10 +53,60 @@ impl State {
         Self {
             dir: dir.to_owned(),
             vault: None,
+            sessions: HashMap::new(),
         }
     }
 
-    pub fn dispatch(&mut self, method: &str, params: &Value) -> Result<Value, StoreError> {
+    pub fn disconnect(&mut self, id: Id) {
+        self.sessions.remove(&id);
+    }
+
+    pub fn dispatch(
+        &mut self,
+        request: &crate::Request,
+        bound: &mut Option<Id>,
+    ) -> Result<Value, StoreError> {
+        let method = request.method.as_str();
+        let params = &request.params;
+        if method == "memory.health" && request.session.is_none() {
+            return self.bootstrap(method, params);
+        }
+        if bound.is_some() || request.session.is_some() || method == "memory.status" {
+            let vault = self.vault.as_ref().ok_or(StoreError::Locked)?;
+            let id = bound.ok_or(StoreError::Forbidden)?;
+            let project = self.sessions.get(&id).ok_or(StoreError::Forbidden)?;
+            if request.session.as_deref() != Some(id.to_string().as_str()) {
+                return Err(StoreError::Forbidden);
+            }
+            return match method {
+                "memory.status" if params == &json!({}) => Ok(json!({
+                    "fact_count":vault.fact_count(project)?,
+                    "generation":project.generation,
+                    "search_modes":[]
+                })),
+                _ => Err(StoreError::Invalid),
+            };
+        }
+        if method == "session.open" {
+            let vault = self.vault.as_ref().ok_or(StoreError::Locked)?;
+            if params["role"] != "local" {
+                return Err(StoreError::Forbidden);
+            }
+            let root = params["root"].as_str().ok_or(StoreError::Invalid)?;
+            if params.as_object().is_none_or(|p| p.len() != 2) {
+                return Err(StoreError::Invalid);
+            }
+            let project = vault.resolve(Path::new(root))?;
+            let id = Id::new();
+            let result = json!({"session":id.to_string(),"generation":project.generation});
+            self.sessions.insert(id, project);
+            *bound = Some(id);
+            return Ok(result);
+        }
+        self.bootstrap(method, params)
+    }
+
+    fn bootstrap(&mut self, method: &str, params: &Value) -> Result<Value, StoreError> {
         match method {
             "memory.health" if params == &json!({}) => {
                 Ok(json!({"v":1,"locked":self.vault.is_none()}))
@@ -69,6 +122,7 @@ impl State {
                 Ok(json!({"locked":false, "schema_version":version}))
             }
             "admin.lock" if params == &json!({}) => {
+                self.sessions.clear();
                 self.vault.take().ok_or(StoreError::Locked)?.lock()?;
                 Ok(json!({"locked":true}))
             }
