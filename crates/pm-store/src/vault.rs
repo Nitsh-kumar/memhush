@@ -1,11 +1,17 @@
 use crate::{DatabaseKey, KeyProvider, StoreError, private::private, validate_directory};
-use rusqlite::{Connection, OpenFlags};
+use pm_core::{Id, Project, ProjectRoots};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::fs::OpenOptions;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 const DATABASE: &str = "memory.db";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+const PROJECTS: &str = "CREATE TABLE projects (
+    id BLOB PRIMARY KEY NOT NULL CHECK(length(id) = 16),
+    root TEXT NOT NULL UNIQUE,
+    generation INTEGER NOT NULL CHECK(generation > 0)
+) STRICT";
 const APP_ID: u32 = 0x4d48_5553;
 
 pub struct Vault {
@@ -100,6 +106,7 @@ impl Vault {
         let tx = db.transaction().map_err(|_| StoreError::Locked)?;
         tx.pragma_update(None, "application_id", APP_ID)
             .map_err(|_| StoreError::Locked)?;
+        tx.execute_batch(PROJECTS).map_err(|_| StoreError::Locked)?;
         tx.pragma_update(None, "user_version", VERSION)
             .map_err(|_| StoreError::Locked)?;
         tx.commit().map_err(|_| StoreError::Locked)?;
@@ -110,20 +117,76 @@ impl Vault {
     /// Rejects missing or wrong keys, unsafe files and unknown schemas.
     pub fn unlock(dir: &Path, keys: &impl KeyProvider) -> Result<Self, StoreError> {
         validate(dir, false)?;
-        let db = keyed(dir, &keys.load()?)?;
-        for (pragma, expected) in [
-            ("PRAGMA application_id", APP_ID),
-            ("PRAGMA user_version", VERSION),
-        ] {
-            let value: u32 = db
-                .query_row(pragma, [], |r| r.get(0))
-                .map_err(|_| StoreError::Locked)?;
-            if value != expected {
-                return Err(StoreError::Locked);
-            }
+        let mut db = keyed(dir, &keys.load()?)?;
+        let app: u32 = db
+            .query_row("PRAGMA application_id", [], |r| r.get(0))
+            .map_err(|_| StoreError::Locked)?;
+        let version: u32 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|_| StoreError::Locked)?;
+        if app != APP_ID || !(1..=VERSION).contains(&version) {
+            return Err(StoreError::Locked);
         }
         configure(&db)?;
+        if version == 1 {
+            let tx = db.transaction().map_err(|_| StoreError::Locked)?;
+            tx.execute_batch(PROJECTS).map_err(|_| StoreError::Locked)?;
+            tx.pragma_update(None, "user_version", VERSION)
+                .map_err(|_| StoreError::Locked)?;
+            tx.commit().map_err(|_| StoreError::Locked)?;
+        }
+        db.prepare("SELECT id, root, generation FROM projects LIMIT 0")
+            .map_err(|_| StoreError::Locked)?;
         Ok(Self { db })
+    }
+
+    fn project(&self, root: &str) -> Result<Option<Project>, StoreError> {
+        self.db
+            .query_row(
+                "SELECT id, generation FROM projects WHERE root = ?1",
+                [root],
+                |row| {
+                    Ok(Project {
+                        id: Id::from_bytes(row.get(0)?),
+                        canonical_root: root.to_owned(),
+                        generation: u64::try_from(row.get::<_, i64>(1)?)
+                            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|_| StoreError::Locked)
+    }
+
+    /// Register a confirmed project once, preserving generation on repeated registration.
+    /// # Errors
+    /// Denies unconfirmed, invalid or inaccessible roots and storage failures.
+    pub fn register(&mut self, path: &Path, confirmed: bool) -> Result<Project, StoreError> {
+        let canonical = crate::registry::canonical_directory(path)?;
+        let root =
+            ProjectRoots::confirmed_root(&canonical, confirmed).ok_or(StoreError::Invalid)?;
+        let id = Id::new();
+        self.db
+            .execute(
+                "INSERT INTO projects (id, root, generation) VALUES (?1, ?2, 1)
+                         ON CONFLICT(root) DO NOTHING",
+                params![id.as_bytes(), root],
+            )
+            .map_err(|_| StoreError::Locked)?;
+        self.project(root)?.ok_or(StoreError::Locked)
+    }
+
+    /// # Errors
+    /// Denies invalid directories, unregistered scopes and unreadable registries.
+    pub fn resolve(&self, path: &Path) -> Result<Project, StoreError> {
+        let canonical = crate::registry::canonical_directory(path)?;
+        for candidate in ProjectRoots::candidates(&canonical) {
+            let root = candidate.to_str().ok_or(StoreError::Invalid)?;
+            if let Some(project) = self.project(root)? {
+                return Ok(project);
+            }
+        }
+        Err(StoreError::NotFound)
     }
 
     #[must_use]

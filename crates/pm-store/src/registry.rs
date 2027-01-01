@@ -8,7 +8,7 @@ pub struct ProjectRegistry {
     roots: ProjectRoots,
 }
 
-fn canonical_directory(path: &Path) -> Result<PathBuf, StoreError> {
+pub(crate) fn canonical_directory(path: &Path) -> Result<PathBuf, StoreError> {
     if !path.is_absolute() {
         return Err(StoreError::Invalid);
     }

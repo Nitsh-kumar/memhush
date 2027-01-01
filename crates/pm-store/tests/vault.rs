@@ -59,7 +59,7 @@ fn consent_then_explicit_unlock_never_reinitializes() {
         "failed access altered the database"
     );
     let vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 1);
+    assert_eq!(vault.schema_version(), 2);
     vault.lock().unwrap();
 }
 
@@ -122,4 +122,92 @@ fn failed_key_persistence_leaves_no_partial_store_and_allows_explicit_retry() {
     assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
     Vault::initialize(&path, &keys, true).unwrap();
     Vault::unlock(&path, &keys).unwrap().lock().unwrap();
+}
+
+#[test]
+fn encrypted_registry_restores_nested_scopes_and_denies_unknown_roots() {
+    let (_dir, path, keys) = fixture();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let parent = projects.path().join("synthetic-scope-marker");
+    let nested = parent.join("dashboard");
+    let other = projects.path().join("other/dashboard");
+    let child = nested.join("src");
+    for entry in [&child, &other] {
+        fs::create_dir_all(entry).unwrap();
+    }
+    let alias = projects.path().join("alias");
+    std::os::unix::fs::symlink(&nested, &alias).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    assert!(vault.register(&parent, false).is_err());
+    assert!(vault.resolve(&child).is_err());
+    let outer = vault.register(&parent, true).unwrap();
+    assert_eq!(vault.resolve(&child).unwrap(), outer);
+    let first = vault.register(&nested, true).unwrap();
+    let second = vault.register(&other, true).unwrap();
+    assert_ne!(first.id, second.id);
+    assert_eq!(vault.resolve(&child).unwrap(), first);
+    assert_eq!(vault.register(&alias, true).unwrap(), first);
+    for entry in fs::read_dir(&path).unwrap() {
+        let bytes = fs::read(entry.unwrap().path()).unwrap();
+        let marker = b"synthetic-scope-marker";
+        assert!(
+            !bytes.windows(marker.len()).any(|w| w == marker),
+            "plaintext root detected"
+        );
+    }
+    vault.lock().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(vault.resolve(&alias).unwrap(), first);
+    assert_eq!(vault.resolve(&other).unwrap(), second);
+    assert_eq!(vault.register(&parent, true).unwrap(), outer);
+    assert!(matches!(
+        vault.resolve(projects.path()),
+        Err(StoreError::NotFound)
+    ));
+}
+
+fn legacy_database(path: &std::path::Path, keys: &Keys, version: u32) {
+    let mut key = DatabaseKey::default();
+    getrandom::fill(key.as_mut()).unwrap();
+    keys.store_new(&key).unwrap();
+    let file = path.join("memory.db");
+    fs::File::create_new(&file).unwrap();
+    fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.key(None::<&str>, key.as_ref(), false).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA application_id=0x4d485553;")
+        .unwrap();
+    db.pragma_update(None, "user_version", version).unwrap();
+}
+
+#[test]
+fn v1_upgrade_survives_reopen_and_does_not_repeat() {
+    let (_dir, path, keys) = fixture();
+    legacy_database(&path, &keys, 1);
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(vault.schema_version(), 2);
+    let root = tempfile::tempdir().unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    vault.lock().unwrap();
+    let reopened = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(reopened.resolve(root.path()).unwrap(), project);
+}
+
+#[test]
+fn incompatible_schema_is_rejected_without_changing_database() {
+    for version in [0, 99] {
+        let (_dir, path, keys) = fixture();
+        legacy_database(&path, &keys, version);
+        let db = path.join("memory.db");
+        let original = fs::read(&db).unwrap();
+        assert!(matches!(
+            Vault::unlock(&path, &keys),
+            Err(StoreError::Locked)
+        ));
+        assert!(
+            original == fs::read(&db).unwrap(),
+            "incompatible schema modified"
+        );
+    }
 }
