@@ -7,7 +7,7 @@ pub type DatabaseKey = Zeroizing<[u8; 32]>;
 pub trait KeyProvider {
     /// # Errors
     /// Fails if the key already exists or cannot be stored securely.
-    fn create(&self) -> Result<DatabaseKey, StoreError>;
+    fn store_new(&self, key: &DatabaseKey) -> Result<(), StoreError>;
     /// # Errors
     /// Returns Locked for unavailable, missing or malformed keys.
     fn load(&self) -> Result<DatabaseKey, StoreError>;
@@ -36,13 +36,11 @@ mod mac {
     }
 
     impl KeyProvider for MacKeychain {
-        fn create(&self) -> Result<DatabaseKey, StoreError> {
-            let mut key = Zeroizing::new([0u8; 32]);
-            getrandom::fill(key.as_mut()).map_err(|_| StoreError::Locked)?;
+        fn store_new(&self, key: &DatabaseKey) -> Result<(), StoreError> {
             self.chain
                 .add_generic_password(SERVICE, &self.account, key.as_ref())
                 .map_err(|_| StoreError::Locked)?;
-            Ok(key)
+            Ok(())
         }
 
         fn load(&self) -> Result<DatabaseKey, StoreError> {

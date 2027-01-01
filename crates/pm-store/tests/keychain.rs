@@ -37,8 +37,14 @@ fn isolated_keychain_reopens_without_replacing_the_key() {
     let account = pm_core::Id::new().to_string();
     let provider = MacKeychain::new(chain, &account);
     assert!(matches!(provider.load(), Err(StoreError::Locked)));
-    let key = provider.create().unwrap();
-    assert!(provider.create().is_err());
+    let mut key = pm_store::DatabaseKey::default();
+    getrandom::fill(key.as_mut()).unwrap();
+    provider.store_new(&key).unwrap();
+    assert!(
+        provider
+            .store_new(&pm_store::DatabaseKey::default())
+            .is_err()
+    );
     drop(provider);
     let reopened = MacKeychain::new(SecKeychain::open(&path).unwrap(), &account);
     assert!(reopened.load().unwrap().eq(&key), "key changed");

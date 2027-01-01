@@ -9,14 +9,12 @@ use std::path::PathBuf;
 struct Keys(RefCell<Option<DatabaseKey>>);
 
 impl KeyProvider for Keys {
-    fn create(&self) -> Result<DatabaseKey, StoreError> {
+    fn store_new(&self, key: &DatabaseKey) -> Result<(), StoreError> {
         if self.0.borrow().is_some() {
             return Err(StoreError::Locked);
         }
-        let mut key = DatabaseKey::default();
-        getrandom::fill(key.as_mut()).unwrap();
         self.0.replace(Some(key.clone()));
-        Ok(key)
+        Ok(())
     }
 
     fn load(&self) -> Result<DatabaseKey, StoreError> {
@@ -51,7 +49,7 @@ fn consent_then_explicit_unlock_never_reinitializes() {
         Vault::unlock(&path, &other),
         Err(StoreError::Locked)
     ));
-    other.create().unwrap();
+    other.store_new(&DatabaseKey::default()).unwrap();
     assert!(matches!(
         Vault::unlock(&path, &other),
         Err(StoreError::Locked)
@@ -93,7 +91,7 @@ fn unsafe_sidecars_and_database_modes_block_access() {
 #[test]
 fn missing_or_empty_database_is_never_recreated_on_unlock() {
     let (_dir, path, keys) = fixture();
-    keys.create().unwrap();
+    keys.store_new(&DatabaseKey::default()).unwrap();
     assert!(Vault::initialize(&path, &keys, true).is_err());
     assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
     assert!(Vault::unlock(&path, &keys).is_err());
@@ -102,4 +100,26 @@ fn missing_or_empty_database_is_never_recreated_on_unlock() {
     fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
     assert!(Vault::unlock(&path, &keys).is_err());
     assert_eq!(file.metadata().unwrap().len(), 0);
+}
+
+#[test]
+fn failed_key_persistence_leaves_no_partial_store_and_allows_explicit_retry() {
+    struct Unavailable(PathBuf);
+    impl KeyProvider for Unavailable {
+        fn load(&self) -> Result<DatabaseKey, StoreError> {
+            Err(StoreError::Locked)
+        }
+        fn store_new(&self, _key: &DatabaseKey) -> Result<(), StoreError> {
+            assert!(
+                self.0.join("memory.db").metadata().unwrap().len() > 0,
+                "key persistence attempted before committing schema"
+            );
+            Err(StoreError::Locked)
+        }
+    }
+    let (_dir, path, keys) = fixture();
+    assert!(Vault::initialize(&path, &Unavailable(path.clone()), true).is_err());
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    Vault::initialize(&path, &keys, true).unwrap();
+    Vault::unlock(&path, &keys).unwrap().lock().unwrap();
 }

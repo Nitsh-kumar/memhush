@@ -45,3 +45,9 @@ The repo vendors six Matt Pocock skills from the local mattpocock-skills 1.3.1 d
 Each launch writes the ticket, scope and launch commit once to `fleet.json` in that worktree's Git metadata directory. The assignment survives edits to either checkout's tickets and advances of main. Keep the worker on its original task branch. Changing status or dependencies affects new launches only. An active checkout reserves its original scope until removed. Missing assignments block scheduling and audit. Verify the launch commit and scope independently before migrating older workers. Never guess them from the latest ticket.
 
 Audit combines the paths changed from launch to HEAD, from HEAD to the index, from the index to disk and nonignored untracked paths. An edit in one layer cannot hide a change in another. Run from the worker root. For workers created before this runner update, invoke `python3 ../../scripts/fleet.py audit` from the original checkout under .worktrees to use the coordinator's updated runner. Worktrees share local privileges, so this is an accidental-change check, not an isolation mechanism for hostile agents.
+
+## Interrupted initialization
+
+Initialization commits and closes a fresh encrypted schema before attempting create-only key storage. If either operation returns an error, it removes only the new database whose device and inode still match the file it created. Retry initialization explicitly only when no store or key remains.
+
+A process kill or power loss can leave an unacknowledged store. Try explicit unlock first. If it fails, keep the original database, sidecars and key entry intact. Do not replace the key, reset the schema or delete files automatically. For a confirmed disposable test setup, start again in a new private directory with a distinct test account. An existing store without its only key is unrecoverable.

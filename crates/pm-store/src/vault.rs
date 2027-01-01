@@ -73,16 +73,29 @@ impl Vault {
         }
         validate(dir, true)?;
         let path = dir.join(DATABASE);
-        OpenOptions::new()
+        let mut key = DatabaseKey::default();
+        getrandom::fill(key.as_mut()).map_err(|_| StoreError::Locked)?;
+        let created = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&path)
             .map_err(|_| StoreError::Invalid)?;
-        let key = keys.create().inspect_err(|_| {
-            let _ = std::fs::remove_file(&path);
-        })?;
-        let mut db = keyed(dir, &key)?;
+        // Publish the key only after the encrypted schema commits and closes.
+        // On failure remove only the empty store exclusively created by this call.
+        let result = Self::create_schema(dir, &key).and_then(|()| keys.store_new(&key));
+        if result.is_err() {
+            let owned = created.metadata().map_err(|_| StoreError::Invalid)?;
+            let actual = path.symlink_metadata().map_err(|_| StoreError::Invalid)?;
+            if owned.dev() == actual.dev() && owned.ino() == actual.ino() {
+                std::fs::remove_file(path).map_err(|_| StoreError::Invalid)?;
+            }
+        }
+        result
+    }
+
+    fn create_schema(dir: &Path, key: &DatabaseKey) -> Result<(), StoreError> {
+        let mut db = keyed(dir, key)?;
         configure(&db)?;
         let tx = db.transaction().map_err(|_| StoreError::Locked)?;
         tx.pragma_update(None, "application_id", APP_ID)
