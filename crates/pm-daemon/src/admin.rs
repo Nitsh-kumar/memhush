@@ -74,6 +74,13 @@ impl State {
     ) -> Result<Value, StoreError> {
         let method = request.method.as_str();
         let params = &request.params;
+        if method != "memory.save"
+            && (request.mutation_id.is_some()
+                || request.generation.is_some()
+                || request.expires_at.is_some())
+        {
+            return Err(StoreError::Invalid);
+        }
         if method == "memory.health" && request.session.is_none() {
             return self.bootstrap(method, params);
         }
@@ -81,7 +88,7 @@ impl State {
             || request.session.is_some()
             || matches!(
                 method,
-                "memory.status" | "memory.history" | "mutation.begin"
+                "memory.status" | "memory.history" | "mutation.begin" | "memory.save"
             )
         {
             let vault = self.vault.as_mut().ok_or(StoreError::Locked)?;
@@ -103,6 +110,23 @@ impl State {
                     let ticket = vault.begin_local_save(project)?;
                     Ok(
                         json!({"mutation_id":ticket.id.to_string(),"generation":ticket.generation,"expires_at":ticket.expires_at}),
+                    )
+                }
+                "memory.save" if params.as_object().is_some_and(|p| p.len() == 1) => {
+                    let ticket = pm_store::Ticket {
+                        id: request
+                            .mutation_id
+                            .as_deref()
+                            .ok_or(StoreError::Invalid)?
+                            .parse()
+                            .map_err(|()| StoreError::Invalid)?,
+                        generation: request.generation.ok_or(StoreError::Invalid)?,
+                        expires_at: request.expires_at.clone().ok_or(StoreError::Invalid)?,
+                    };
+                    let text = params["text"].as_str().ok_or(StoreError::Invalid)?;
+                    let receipt = vault.save_local(project, &ticket, text)?;
+                    Ok(
+                        json!({"fact_id":receipt.fact_id.to_string(),"revision_id":receipt.revision_id.to_string()}),
                     )
                 }
                 "memory.history" => history::page(vault, project, request),

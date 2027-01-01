@@ -649,3 +649,138 @@ fn pending_tickets_are_bounded_across_projects_and_restarts() {
         "daemon_busy"
     );
 }
+
+fn submit(client: &mut BufReader<UnixStream>, sid: &str, ticket: &Value, text: &str) -> Value {
+    let mut frame = ticket.clone();
+    let id = pm_core::Id::new().to_string();
+    frame["id"] = json!(id);
+    frame["session"] = json!(sid);
+    frame["method"] = json!("memory.save");
+    frame["params"] = json!({"text":text});
+    frame["v"] = json!(1);
+    writeln!(client.get_mut(), "{frame}").unwrap();
+    let mut line = String::new();
+    client.read_line(&mut line).unwrap();
+    check_private(line.as_bytes());
+    let result: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(result["id"], id);
+    assert_eq!(result["v"], 1);
+    result
+}
+
+#[test]
+fn one_receipt_survives_restart_and_foreign_project_denial() {
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let (daemon, mut admin) = launch(&dir);
+    assert_eq!(
+        call(&mut admin, "admin.init", json!({"accept_key_loss":true}))["ok"],
+        true
+    );
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    for root in [a.path(), b.path()] {
+        assert_eq!(
+            call(
+                &mut admin,
+                "admin.register",
+                json!({"root":root,"confirmed":true})
+            )["ok"],
+            true
+        );
+    }
+    let (mut client, sid) = local_session(&dir, a.path());
+    let ticket = scoped(
+        &mut client,
+        "mutation.begin",
+        json!({"method":"memory.save"}),
+        Some(&sid),
+    )["result"]
+        .clone();
+    let text = "synthetic-project-local-decision";
+    let (mut other, foreign) = local_session(&dir, b.path());
+    assert_eq!(
+        submit(&mut other, &foreign, &ticket, text)["error"]["code"],
+        "expired_mutation"
+    );
+    reject_altered_submissions(&mut client, &sid, &ticket, text);
+    let original = submit(&mut client, &sid, &ticket, text);
+    assert_eq!(original["ok"], true);
+    let receipt = &original["result"];
+    assert_eq!(receipt.as_object().unwrap().len(), 2);
+    for field in ["fact_id", "revision_id"] {
+        assert!(
+            receipt[field]
+                .as_str()
+                .unwrap()
+                .parse::<pm_core::Id>()
+                .is_ok()
+        );
+    }
+    for name in ["memory.db", "memory.db-wal", "memory.db-shm"] {
+        check_private(&std::fs::read(dir.join(name)).unwrap());
+    }
+    drop(daemon);
+    let (_daemon, mut admin) = launch(&dir);
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    let (mut client, sid) = local_session(&dir, a.path());
+    assert_eq!(&submit(&mut client, &sid, &ticket, text)["result"], receipt);
+    assert_eq!(
+        submit(&mut client, &sid, &ticket, "changed")["error"]["code"],
+        "conflict"
+    );
+    assert_eq!(
+        scoped(&mut client, "memory.status", json!({}), Some(&sid))["result"]["fact_count"],
+        1
+    );
+    let params = json!({"fact_id":receipt["fact_id"]});
+    let page = scoped(&mut client, "memory.history", params.clone(), Some(&sid));
+    let rows = page["result"]["revisions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0]["text"].eq(text));
+    assert_eq!(rows[0]["revision_id"], receipt["revision_id"]);
+    let (mut other, foreign) = local_session(&dir, b.path());
+    assert_eq!(
+        submit(&mut other, &foreign, &ticket, text)["error"]["code"],
+        "expired_mutation"
+    );
+    assert_eq!(
+        scoped(&mut other, "memory.status", json!({}), Some(&foreign))["result"]["fact_count"],
+        0
+    );
+    assert_eq!(
+        scoped(&mut other, "memory.history", params, Some(&foreign))["error"]["code"],
+        "not_found"
+    );
+}
+
+fn reject_altered_submissions(
+    client: &mut BufReader<UnixStream>,
+    sid: &str,
+    ticket: &Value,
+    text: &str,
+) {
+    for (field, altered, code) in [
+        ("generation", json!(2), "stale_generation"),
+        (
+            "expires_at",
+            json!("2099-01-01T00:00:00.000000Z"),
+            "expired_mutation",
+        ),
+        (
+            "mutation_id",
+            json!(pm_core::Id::new().to_string()),
+            "expired_mutation",
+        ),
+    ] {
+        let mut bad = ticket.clone();
+        bad[field] = altered;
+        assert_eq!(submit(client, sid, &bad, text)["error"]["code"], code);
+        bad.as_object_mut().unwrap().remove(field);
+        assert_eq!(submit(client, sid, &bad, text)["error"]["code"], "invalid");
+    }
+    for bad in ["", &"é".repeat(4097)] {
+        assert_eq!(submit(client, sid, ticket, bad)["error"]["code"], "invalid");
+    }
+}

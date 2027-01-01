@@ -77,3 +77,94 @@ impl Vault {
         })
     }
 }
+
+pub struct SaveReceipt {
+    pub fact_id: Id,
+    pub revision_id: Id,
+}
+
+impl Vault {
+    /// Atomically commit a local save and its minimal receipt, or replay that receipt.
+    /// # Errors
+    /// Rejects invalid text, stale generation, incorrect ticket bindings, expired
+    /// requests, conflicting retries and failed transactions.
+    pub fn save_local(
+        &mut self,
+        project: &Project,
+        ticket: &Ticket,
+        text: &str,
+    ) -> Result<SaveReceipt, StoreError> {
+        use rusqlite::{OptionalExtension, TransactionBehavior};
+        use sha2::{Digest, Sha256};
+        if !pm_core::valid_text(text) {
+            return Err(StoreError::Invalid);
+        }
+        if ticket.generation != project.generation {
+            return Err(StoreError::StaleGeneration);
+        }
+        let generation = i64::try_from(project.generation).map_err(|_| StoreError::Invalid)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| StoreError::Locked)?;
+        let now = utc(OffsetDateTime::now_utc())?;
+        let current:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND generation=?2 AND root COLLATE BINARY=?3)",
+            params![project.id.as_bytes(),generation,project.canonical_root],|row|row.get(0)).map_err(|_|StoreError::Locked)?;
+        if !current {
+            return Err(StoreError::StaleGeneration);
+        }
+        let (state,stored,fact,revision)=tx.query_one(
+            "SELECT state,fingerprint,fact_id,revision_id FROM tickets WHERE id=?1 AND project_id=?2
+             AND generation=?3 AND principal='local' AND method='memory.save' AND deadline=?4 AND deadline>?5",
+            params![ticket.id.as_bytes(),project.id.as_bytes(),generation,ticket.expires_at,now],
+            |r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<[u8;32]>>(1)?,r.get::<_,Option<[u8;16]>>(2)?,r.get::<_,Option<[u8;16]>>(3)?))
+        ).optional().map_err(|_|StoreError::Locked)?.ok_or(StoreError::ExpiredMutation)?;
+        // The method is bound separately. Its only parameter is exact UTF-8 text.
+        let fingerprint: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+        match state.as_str() {
+            "committed" => {
+                if stored != Some(fingerprint) {
+                    return Err(StoreError::Conflict);
+                }
+                return Ok(SaveReceipt {
+                    fact_id: Id::from_bytes(fact.ok_or(StoreError::Locked)?),
+                    revision_id: Id::from_bytes(revision.ok_or(StoreError::Locked)?),
+                });
+            }
+            "pending" => (),
+            _ => return Err(StoreError::ExpiredMutation),
+        }
+        let fact_id = Id::new();
+        let revision_id = Id::new();
+        tx.execute(
+            "INSERT INTO facts(project_id,id) VALUES(?1,?2)",
+            [project.id.as_bytes(), fact_id.as_bytes()],
+        )
+        .map_err(|_| StoreError::Locked)?;
+        tx.execute("INSERT INTO revisions(project_id,fact_id,id,sequence,text,source,effective_at,recorded_at)
+            SELECT ?1,?2,?3,coalesce(max(sequence),0)+1,?4,'local',?5,?5 FROM revisions WHERE project_id=?1",
+            params![project.id.as_bytes(),fact_id.as_bytes(),revision_id.as_bytes(),text,now]).map_err(|_|StoreError::Locked)?;
+        let changed = tx
+            .execute(
+                "UPDATE tickets SET state='committed',fingerprint=?1,fact_id=?2,revision_id=?3
+            WHERE id=?4 AND project_id=?5 AND state='pending' AND deadline>?6",
+                params![
+                    fingerprint,
+                    fact_id.as_bytes(),
+                    revision_id.as_bytes(),
+                    ticket.id.as_bytes(),
+                    project.id.as_bytes(),
+                    utc(OffsetDateTime::now_utc())?
+                ],
+            )
+            .map_err(|_| StoreError::Locked)?;
+        if changed != 1 {
+            return Err(StoreError::ExpiredMutation);
+        }
+        tx.commit().map_err(|_| StoreError::Locked)?;
+        Ok(SaveReceipt {
+            fact_id,
+            revision_id,
+        })
+    }
+}

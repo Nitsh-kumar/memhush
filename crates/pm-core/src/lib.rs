@@ -5,6 +5,11 @@
 pub const MAX_PENDING_TICKETS: i64 = 32;
 /// Duration of the retry window for one logical operation.
 pub const TICKET_LIFETIME_HOURS: i64 = 24;
+/// Explicit facts are nonempty UTF-8 strings of at most 8 KiB.
+#[must_use]
+pub fn valid_text(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 8192
+}
 mod private;
 pub use private::{private as owner_only, validate_directory};
 mod scope;

@@ -1,5 +1,5 @@
 mod tickets;
-pub use tickets::Ticket;
+pub use tickets::{SaveReceipt, Ticket};
 mod reads;
 use crate::{DatabaseKey, KeyProvider, StoreError, validate_directory};
 use pm_core::{Id, Project, ProjectRoots};

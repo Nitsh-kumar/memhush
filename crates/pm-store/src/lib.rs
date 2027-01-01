@@ -1,7 +1,7 @@
 //! Encrypted storage boundary. `MemoryStore` remains a synthetic fixture only.
 mod vault;
 pub use pm_core::validate_directory;
-pub use vault::{HistoryEntry, Ticket, Vault};
+pub use vault::{HistoryEntry, SaveReceipt, Ticket, Vault};
 mod keys;
 #[cfg(target_os = "macos")]
 pub use keys::MacKeychain;
@@ -15,6 +15,8 @@ use std::sync::Mutex;
 
 #[derive(Debug)]
 pub enum StoreError {
+    Conflict,
+    ExpiredMutation,
     Busy,
     StaleGeneration,
     Forbidden,
@@ -39,7 +41,7 @@ impl MemoryStore {
     /// # Panics
     /// Panics if a previous writer poisoned the fixture lock.
     pub fn append_revision(&self, rev: Revision) -> Result<(), StoreError> {
-        if rev.text.is_empty() || rev.text.len() > 8192 {
+        if !pm_core::valid_text(&rev.text) {
             return Err(StoreError::Invalid);
         }
         self.revisions

@@ -103,14 +103,22 @@ struct Request {
     v: u64,
     id: String,
     method: String,
-    #[serde(default, deserialize_with = "session_id")]
+    #[serde(default, deserialize_with = "present")]
     session: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    mutation_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    generation: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    expires_at: Option<String>,
     #[serde(deserialize_with = "parameters")]
     params: Value,
 }
 
-fn session_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
-    <String as serde::Deserialize>::deserialize(input).map(Some)
+fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
 }
 
 fn parameters<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Value, D::Error> {
@@ -160,6 +168,8 @@ fn response(line: &[u8], state: &mut State, session: &mut Option<pm_core::Id>) -
         Ok(result) => json!({"v":1,"id":id,"ok":true,"result":result}),
         Err(error) => {
             let code = match error {
+                StoreError::Conflict => "conflict",
+                StoreError::ExpiredMutation => "expired_mutation",
                 StoreError::Busy => "daemon_busy",
                 StoreError::StaleGeneration => "stale_generation",
                 StoreError::Forbidden => "forbidden",

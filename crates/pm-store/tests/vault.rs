@@ -606,3 +606,79 @@ fn pending_index_upgrade_preserves_tickets_and_reclaims_only_expired_capacity() 
         1
     );
 }
+
+#[test]
+fn receipt_failure_rolls_back_and_invalid_tickets_never_write() {
+    let (_dir, path, keys) = fixture();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let mut tickets = (0..6)
+        .map(|_| vault.begin_local_save(&project).unwrap())
+        .collect::<Vec<_>>();
+    vault.lock().unwrap();
+    let open = || {
+        let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+        db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+            .unwrap();
+        db
+    };
+    let db = open();
+    tickets[0].expires_at = "2000-01-01T00:00:00.000000Z".into();
+    db.execute(
+        "UPDATE tickets SET deadline=?1 WHERE id=?2",
+        rusqlite::params![tickets[0].expires_at, tickets[0].id.as_bytes()],
+    )
+    .unwrap();
+    for (sql, ticket) in [
+        (
+            "UPDATE tickets SET principal='other' WHERE id=?1",
+            &tickets[1],
+        ),
+        (
+            "UPDATE tickets SET method='memory.forget' WHERE id=?1",
+            &tickets[2],
+        ),
+        (
+            "UPDATE tickets SET state='invalidated' WHERE id=?1",
+            &tickets[3],
+        ),
+        ("DELETE FROM tickets WHERE id=?1", &tickets[4]),
+    ] {
+        assert_eq!(db.execute(sql, [ticket.id.as_bytes()]).unwrap(), 1);
+    }
+    db.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE ON tickets BEGIN SELECT RAISE(ABORT,'simulated failure'); END").unwrap();
+    db.close().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let text = "synthetic-decision";
+    for ticket in &tickets[..5] {
+        assert!(matches!(
+            vault.save_local(&project, ticket, text),
+            Err(StoreError::ExpiredMutation)
+        ));
+    }
+    let ticket = &tickets[5];
+    assert!(matches!(
+        vault.save_local(&project, ticket, text),
+        Err(StoreError::Locked)
+    ));
+    vault.lock().unwrap();
+    let db = open();
+    for table in ["facts", "revisions"] {
+        assert_eq!(
+            db.query_one(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    db.execute_batch("DROP TRIGGER fail_receipt").unwrap();
+    db.close().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let receipt = vault.save_local(&project, ticket, text).unwrap();
+    assert_eq!(vault.fact_count(&project).unwrap(), 1);
+    let retry = vault.save_local(&project, ticket, text).unwrap();
+    assert_eq!(receipt.fact_id, retry.fact_id);
+    assert_eq!(receipt.revision_id, retry.revision_id);
+}
