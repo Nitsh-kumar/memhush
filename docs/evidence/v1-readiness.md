@@ -1,0 +1,35 @@
+# Memhush V1 release readiness
+
+**Hold at M1.** No P0 has complete acceptance evidence. No candidate, installer, release tag or trial build exists. Use [GitHub #15](https://github.com/Nitsh-kumar/memhush/issues/15) for live status. This local record maps the [register](../requirements.md) to [protocol](../protocol.md) checks. All data must be synthetic.
+
+## Traceability
+
+Every row is P0. The evidence column names limited checks available in the tree. The last column describes tests still required before sign-off. An empty implementation cannot pass by returning no data.
+
+| Stage and ticket | Dependencies | Evidence available | Required acceptance and denial cases |
+| --- | --- | --- | --- |
+| M1 [SEC-01](https://github.com/Nitsh-kumar/memhush/issues/1) | Human review, D3 experiment | None | Initialize once after key-loss consent. Verify SQLCipher, FTS5, live WAL and FULL sync. Restart locked, explicitly unlock and read. Reject ordinary SQLite, missing and wrong keys with original data intact. Test disposable Keychain entries. Scan DB, sidecars, temp and logs for a marker. Verify 0700 directory, 0600 files and socket, reject unsafe owners, modes, links and second daemon. |
+| M1 [SCOPE-01](https://github.com/Nitsh-kumar/memhush/issues/2) | Human review, encrypted fixture for isolation | #12 pm-core/tests/scope.rs | Register confirmed canonical roots idempotently, distinct same-name roots, aliases, deepest nested component, sibling prefixes, unknown and ambiguous denial. Check scoped counts, history, pins, search before ranking, edits, deletion and guessed IDs indistinguishable from missing IDs after restart. |
+| M1 [RUN-01](https://github.com/Nitsh-kumar/memhush/issues/3) | #1 | None | Bound writer and pending tickets. Kill after commit before response, reconnect with original tuple, one effect and same receipt. Changed payload conflicts. Reject wrong principal, project, method, deadline, expired, unknown and pruned tickets. Revoke or lock while queued. Repeat with M2 writes and M3 indexing. |
+| M1 [LOCK-01](https://github.com/Nitsh-kumar/memhush/issues/4) | #1 | scripts/smoke.sh locked health only | Serialize lock with commit and delivery. Cancel queued writes, reads and workers, invalidate sessions, close handles and clear caches and keys. Failed close stays disabled. Explicit local unlock after restart. Interrupt migration, prove rollback and retry with grants and facts preserved. Reject incompatible versions unchanged. |
+| M2 [FACT-01](https://github.com/Nitsh-kumar/memhush/issues/5) | #2, #3, #4 | pm-core future_correction_does_not_change_today | Offline CLI save, keyword recall and paginated history with stable IDs, exact provenance, effective and recorded cutoffs and tied timestamps. Reject empty and oversized text. Only local exact-current confirmation. Future, retroactive and rollback edits clear pins. Recheck at scheduled transition. |
+| M2 [LIFE-01](https://github.com/Nitsh-kumar/memhush/issues/6) | #5 | pm-store append_then_forget in memory | Forget removes revisions, pins, FTS and vectors. Race indexing. Reject retries immediately and after cleanup. Confirm local purge, clear grants and tickets, advance generation atomically. Simulate lost reply and inspect fresh generation. After restart reject old and substituted generations. Repeat with M3 vectors. |
+| M3 [FIND-01](https://github.com/Nitsh-kumar/memhush/issues/7) | #5, #6 | #13 eval/test_validate.py and frozen input digest only | Freeze thresholds on separate development data. Compare offline lexical and hybrid top five on identical inputs. Require 18/20 hybrid hits and 10/10 unrelated empty answers per mode. Zero foreign, forgotten or superseded results. Empty scopes return nothing. Missing weights preserve lexical search with no download. |
+| M3 [HOST-01](https://github.com/Nitsh-kumar/memhush/issues/8) | #6 | #12 Grant defaults only | Exercise two adapters including persistent client. Independent project, host and operation grants. Revoke at admission, commit and delivery, invalidate tickets, lock and reconnect. Deny agent corrections. SessionStart requires recall and automatic sharing, exact approval after edits and scheduling, newest first, whole quoted facts within 4 KiB. |
+| M3 [HOST-02](https://github.com/Nitsh-kumar/memhush/issues/9) | #7, #8 | None | Exercise Claude Code recall, search, save, forget and status. Separate forget permission. No content on write-only access. Deny model authority overrides, grants and purge. Verify onward disclosure and shell warnings, trusted enrollment and disposable same-account CLI demonstration. Check silent hook failures and absence of raw capture. |
+| M4 [REL-01](https://github.com/Nitsh-kumar/memhush/issues/10) | #9 | pm-cli unknown_command_fails_without_printing_user_input only | Clean account install, first recall timing, consent comprehension, diagnostics redaction, key-loss warning, lock and removal. Preserve data on uninstall, erase only with explicit purge. |
+| M4 [REL-02](https://github.com/Nitsh-kumar/memhush/issues/11) | #10 | None | Fixed build, real seven-day offline recall with restart, project denial, correction, revoke and removal. Monitor engine network attempts, disk full and acknowledged writes. Repeat privacy suite. Measure startup-inclusive hook p50/p95/p99 over 1,000 calls per healthy, busy and unavailable state. Proposed p95 budget 50 ms each. |
+
+## Engineering gates
+
+- Run make unit, make integration, make smoke and make verify. Worker branches also require make audit. CI runs make verify on macos-latest and ubuntu-latest. Require both on the candidate revision and independent reproduction before merge.
+- Add daemon contract tests for newline framing, UTF-8, 64 KiB limit, unknown fields, unsupported versions, matching IDs, sanitized errors and session binding. Current health fixture serves one request per connection. No production enforcement evidence exists.
+- Add encrypted restart and fault injection fixtures, offline network observation, permission matrix, retrieval scorer, lifecycle end-to-end tests, hook latency runner and clean-account installation procedure as their dependencies land. The current suite cannot certify these gates.
+- Keep D3 open until the encrypted storage experiment is reviewed. Confirm supported platform and performance threshold before sign-off. No plaintext fallback, raw capture, telemetry, recovery or automatic database downgrade.
+- Block release for unauthorized disclosure, project leakage, plaintext, lost acknowledged writes, open security findings, missing tests or missing independent review. Require all four milestone demos, the real trial, sanitized evidence, supported CI and founder approval.
+
+## Fixture integrity
+
+The M1 baseline SHA-256 for eval/golden.jsonl is
+`6614b0d89a7463e9a732a377ef578575f760689a5e0d0b52ad18dc6558d12702`.
+The ten negative rows repeat the same pasta question with different numbers. They provide limited semantic diversity. Preserve the frozen examples and seek review before changing the benchmark. No recall score has been measured.

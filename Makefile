@@ -6,6 +6,7 @@ check: unit integration
 	./scripts/cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 	./scripts/cargo test --locked --workspace --all-features --doc
 unit:
+	python3 -m unittest discover -s eval -p "test_*.py" -v
 	PYTHONPATH=scripts python3 -m unittest discover -s scripts/tests -p 'test_unit.py' -v
 	./scripts/cargo test --locked --workspace --all-features --lib --bins
 integration:

@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 import unittest
 from fleet import Task, validate
@@ -21,3 +22,13 @@ class Planning(unittest.TestCase):
             validate(self.tasks, ["b"])
         self.tasks["a"].status = "verified"
         validate(self.tasks, ["b"])
+
+
+class RetrievalFixtures(unittest.TestCase):
+    def test_find_01_frozen_inputs(self):
+        fixture = Path(__file__).resolve().parents[2] / "eval" / "golden.jsonl"
+        self.assertEqual(
+            sha256(fixture.read_bytes()).hexdigest(),
+            "6614b0d89a7463e9a732a377ef578575f760689a5e0d0b52ad18dc6558d12702",
+            "FIND-01 evaluation inputs changed. Review the fixture before recalibrating.",
+        )
