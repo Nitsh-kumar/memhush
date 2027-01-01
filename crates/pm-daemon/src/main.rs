@@ -122,15 +122,16 @@ fn handle(
             let Ok(mut state) = server.state.lock() else {
                 return Ok(());
             };
-            response(&request, &mut state, session)
+            response(&request, &mut state, session, &permit)
         };
         #[cfg(test)]
         admin::observe_request("before_delivery");
         #[cfg(all(test, target_os = "macos"))]
         crash::before_delivery(&reply);
-        // A save which committed before lock keeps its acknowledgment. Lock
-        // cannot acquire the active slot until that delivery ends.
-        let reply = if permit.start_delivery() || request.method == "memory.save" {
+        // A committed operation keeps its acknowledgment. Lock cannot
+        // acquire the active slot until that delivery ends.
+        let committed = request.acknowledges_effect() && reply["ok"] == true;
+        let reply = if permit.start_delivery() || committed {
             reply
         } else {
             failure(&request.id, "locked")
@@ -170,6 +171,13 @@ struct Request {
 }
 
 impl Request {
+    fn acknowledges_effect(&self) -> bool {
+        matches!(
+            self.method.as_str(),
+            "admin.init" | "admin.unlock" | "admin.register" | "mutation.begin" | "memory.save"
+        )
+    }
+
     fn is_local_lock(&self, bound: Option<pm_core::Id>) -> bool {
         self.method == "admin.lock"
             && bound.is_none()
@@ -238,8 +246,13 @@ fn parse_request(line: &[u8]) -> Result<Request, Option<Value>> {
     Ok(request)
 }
 
-fn response(request: &Request, state: &mut State, session: &mut Option<pm_core::Id>) -> Value {
-    match state.dispatch(request, session) {
+fn response(
+    request: &Request,
+    state: &mut State,
+    session: &mut Option<pm_core::Id>,
+    permit: &admission::Permit<'_>,
+) -> Value {
+    match state.dispatch(request, session, permit) {
         Ok(result) => json!({"v":1,"id":request.id,"ok":true,"result":result}),
         Err(error) => failure(&request.id, error_code(&error)),
     }

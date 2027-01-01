@@ -71,6 +71,7 @@ impl State {
         &mut self,
         request: &crate::Request,
         bound: &mut Option<Id>,
+        permit: &crate::admission::Permit<'_>,
     ) -> Result<Value, StoreError> {
         let method = request.method.as_str();
         let params = &request.params;
@@ -105,9 +106,14 @@ impl State {
                 self.sessions.remove(&id);
                 return Err(StoreError::Forbidden);
             }
+            let authorize_commit = || {
+                #[cfg(test)]
+                observe_request("before_commit");
+                permit.authorize_commit()
+            };
             return match method {
                 "mutation.begin" if params == &json!({"method":"memory.save"}) => {
-                    let ticket = vault.begin_local_save(project)?;
+                    let ticket = vault.begin_local_save_checked(project, authorize_commit)?;
                     Ok(
                         json!({"mutation_id":ticket.id.to_string(),"generation":ticket.generation,"expires_at":ticket.expires_at}),
                     )
@@ -124,7 +130,8 @@ impl State {
                         expires_at: request.expires_at.clone().ok_or(StoreError::Invalid)?,
                     };
                     let text = params["text"].as_str().ok_or(StoreError::Invalid)?;
-                    let receipt = vault.save_local(project, &ticket, text)?;
+                    let receipt =
+                        vault.save_local_checked(project, &ticket, text, authorize_commit)?;
                     Ok(
                         json!({"fact_id":receipt.fact_id.to_string(),"revision_id":receipt.revision_id.to_string()}),
                     )

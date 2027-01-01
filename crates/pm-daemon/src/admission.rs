@@ -1,7 +1,7 @@
 //! One active request and a bounded FIFO. Lock has its own admission slot.
 use pm_store::StoreError;
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 const MAX_QUEUED: usize = 16;
 
@@ -67,7 +67,24 @@ pub(super) struct Permit<'a> {
     locking: bool,
 }
 
+pub(super) struct CommitPermit<'a> {
+    _queue: MutexGuard<'a, Queue>,
+}
+
 impl Permit<'_> {
+    /// A mutation and a lock reservation compete for the same boundary.
+    pub(super) fn authorize_commit(&self) -> Result<CommitPermit<'_>, StoreError> {
+        let queue = self
+            .admission
+            .queue
+            .lock()
+            .map_err(|_| StoreError::Locked)?;
+        if queue.lock_pending {
+            return Err(StoreError::Locked);
+        }
+        Ok(CommitPermit { _queue: queue })
+    }
+
     /// Starting delivery precedes lock if no lock has reserved the next turn.
     /// The permit remains active for the bounded socket write.
     pub(super) fn start_delivery(&self) -> bool {

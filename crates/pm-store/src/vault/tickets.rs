@@ -35,6 +35,17 @@ impl Vault {
     /// # Errors
     /// Rejects stale scopes, exhausted capacity and failed commits.
     pub fn begin_local_save(&mut self, project: &Project) -> Result<Ticket, StoreError> {
+        self.begin_local_save_checked(project, || Ok(()))
+    }
+
+    /// Issue a ticket while holding the returned authorization through commit.
+    /// # Errors
+    /// Rejects stale scopes, exhausted capacity, denied authorization and failed commits.
+    pub fn begin_local_save_checked<G>(
+        &mut self,
+        project: &Project,
+        authorize_commit: impl FnOnce() -> Result<G, StoreError>,
+    ) -> Result<Ticket, StoreError> {
         let tx = self.db.transaction().map_err(|_| StoreError::Locked)?;
         let now = OffsetDateTime::now_utc();
         let generation = i64::try_from(project.generation).map_err(|_| StoreError::Invalid)?;
@@ -69,6 +80,7 @@ impl Vault {
         if inserted != 1 {
             return Err(StoreError::StaleGeneration);
         }
+        let _authorization = authorize_commit()?;
         tx.commit().map_err(|_| StoreError::Locked)?;
         Ok(Ticket {
             id,
@@ -93,6 +105,19 @@ impl Vault {
         project: &Project,
         ticket: &Ticket,
         text: &str,
+    ) -> Result<SaveReceipt, StoreError> {
+        self.save_local_checked(project, ticket, text, || Ok(()))
+    }
+
+    /// Hold the returned authorization through the effect and receipt commit.
+    /// # Errors
+    /// Rejects invalid or unauthorized operations, ticket binding failures and conflicts.
+    pub fn save_local_checked<G>(
+        &mut self,
+        project: &Project,
+        ticket: &Ticket,
+        text: &str,
+        authorize_commit: impl FnOnce() -> Result<G, StoreError>,
     ) -> Result<SaveReceipt, StoreError> {
         use rusqlite::{OptionalExtension, TransactionBehavior};
         use sha2::{Digest, Sha256};
@@ -165,6 +190,7 @@ impl Vault {
         if changed != 1 {
             return Err(StoreError::ExpiredMutation);
         }
+        let _authorization = authorize_commit()?;
         tx.commit().map_err(|_| StoreError::Locked)?;
         Ok(SaveReceipt {
             fact_id,
