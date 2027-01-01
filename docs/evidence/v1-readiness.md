@@ -4,12 +4,12 @@
 
 ## Traceability
 
-Every row is P0. The evidence column names limited checks available in the tree. The last column describes tests still required before sign-off. An empty implementation cannot pass by returning no data.
+Every row is P0. The evidence column names partial checks available in the tree. The last column describes the full acceptance target for sign-off. An empty implementation cannot pass by returning no data.
 
 | Stage and ticket | Dependencies | Evidence available | Required acceptance and denial cases |
 | --- | --- | --- | --- |
-| M1 [SEC-01](https://github.com/Nitsh-kumar/memhush/issues/1) | Human review, D3 experiment | None | Initialize once after key-loss consent. Verify SQLCipher, FTS5, live WAL and FULL sync. Restart locked, explicitly unlock and read. Reject ordinary SQLite, missing and wrong keys with original data intact. Test disposable Keychain entries. Before M3 beta, discard the only disposable key and prove unrecoverable loss without replacement or reinitialization (D5). Scan DB, sidecars, temp and logs for a marker. Verify 0700 directory, 0600 files and socket, reject unsafe owners, modes, links and second daemon. |
-| M1 [SCOPE-01](https://github.com/Nitsh-kumar/memhush/issues/2) | Human review, encrypted fixture for isolation | #12 pm-core/tests/scope.rs | Register confirmed canonical roots idempotently, distinct same-name roots, aliases, deepest nested component, sibling prefixes, unknown and ambiguous denial. Check scoped counts, history, pins, search before ranking, edits, deletion and guessed IDs indistinguishable from missing IDs after restart. |
+| M1 [SEC-01](https://github.com/Nitsh-kumar/memhush/issues/1) | D3 experiment | pm-store/tests/encryption.rs and scripts/tests/test_socket.py | Initialize once after key-loss consent. Verify SQLCipher, FTS5, live WAL and FULL sync. Restart locked, explicitly unlock and read. Reject ordinary SQLite, missing and wrong keys with original data intact. Test disposable Keychain entries. Before M3 beta, discard the only disposable key and prove unrecoverable loss without replacement or reinitialization (D5). Scan DB, sidecars, temp and logs for a marker. Verify 0700 directory, 0600 files and socket, reject unsafe owners, modes, links and second daemon. |
+| M1 [SCOPE-01](https://github.com/Nitsh-kumar/memhush/issues/2) | Human review, encrypted fixture for isolation | #12 pm-core/tests/scope.rs and pm-store/tests/registration.rs | Register confirmed canonical roots idempotently, distinct same-name roots, aliases, deepest nested component, sibling prefixes, unknown and ambiguous denial. Check scoped counts, history, pins, search before ranking, edits, deletion and guessed IDs indistinguishable from missing IDs after restart. |
 | M1 [RUN-01](https://github.com/Nitsh-kumar/memhush/issues/3) | #1 | None | Bound writer and pending tickets. Kill after commit before response, reconnect with original tuple, one effect and same receipt. Changed payload conflicts. Reject wrong principal, project, method, deadline, expired, unknown and pruned tickets. Revoke or lock while queued. Repeat with M2 writes and M3 indexing. |
 | M1 [LOCK-01](https://github.com/Nitsh-kumar/memhush/issues/4) | #1 | scripts/smoke.sh locked health only | Serialize lock with commit and delivery. Cancel queued writes, reads and workers, invalidate sessions, close handles and clear caches and keys. Failed close stays disabled. Explicit local unlock after restart. Interrupt migration, prove rollback and retry with grants and facts preserved. Reject incompatible versions unchanged. |
 | M2 [FACT-01](https://github.com/Nitsh-kumar/memhush/issues/5) | #2, #3, #4 | pm-core future_correction_does_not_change_today | Offline CLI save, keyword recall and paginated history with stable IDs, exact provenance, effective and recorded cutoffs and tied timestamps. Reject empty and oversized text. Only local exact-current confirmation. Future, retroactive and rollback edits clear pins. Recheck at scheduled transition. |
@@ -23,7 +23,7 @@ Every row is P0. The evidence column names limited checks available in the tree.
 ## Engineering gates
 
 - Run make unit, make integration, make smoke and make verify. Worker branches also require make audit. CI runs make verify on macos-latest and ubuntu-latest. Require both on the candidate revision and independent reproduction before merge.
-- Add daemon contract tests for newline framing, UTF-8, 64 KiB limit, unknown fields, unsupported versions, matching IDs, sanitized errors and session binding. Current health fixture serves one request per connection. No production enforcement evidence exists.
+- Extend health envelope tests to cover newline framing, UTF-8, the 64 KiB limit and session binding. Current health fixture serves one request per connection. No production enforcement evidence exists.
 - Add encrypted restart and fault injection fixtures, offline network observation, permission matrix, retrieval scorer, lifecycle end-to-end tests, hook latency runner and clean-account installation procedure as their dependencies land. The current suite cannot certify these gates.
 - Keep D3 open until the encrypted storage experiment is reviewed. Confirm supported platform and performance threshold before sign-off. No plaintext fallback, raw capture, telemetry, recovery or automatic database downgrade.
 - Block release for unauthorized disclosure, project leakage, plaintext, lost acknowledged writes, open security findings, missing tests or missing independent review. Require all four milestone demos, the real trial, sanitized evidence, supported CI and founder approval.
@@ -33,3 +33,24 @@ Every row is P0. The evidence column names limited checks available in the tree.
 The M1 baseline SHA-256 for eval/golden.jsonl is
 `6614b0d89a7463e9a732a377ef578575f760689a5e0d0b52ad18dc6558d12702`.
 The ten negative rows repeat the same pasta question with different numbers. They provide limited semantic diversity. Preserve the frozen examples and seek review before changing the benchmark. No recall score has been measured.
+
+## Local verification record
+
+Base `64e416819d8510eef0305ae18e86439d5fa271549cb7ad879715b0941f07b3b7`.
+Combined code revision `2d8f2cc9f71e9520262462f044eb4f5684e28db220526b242fe127414aab9fe9` on integration/m1-readiness. Local macOS arm64, Cargo 1.100.1 and Python 3.14.11. GitHub status and protected main remain unchanged.
+
+| Ticket and tested revisions | Reproduction and outcome |
+| --- | --- |
+| Baseline #15 at 64e4168 | make verify passed after authorization for the temporary Unix socket. The sandbox initially denied bind. |
+| #12 at 839210b and #13 at dd241fc | Separate workers passed make audit and make verify. Independent review reproduced constructor identity, 20 denied grant pairs, and ten validator tests. Disposable faulty inputs failed. Neither task verifies the parent requirement. |
+| #15 at c1eb7c0, aed20e3 and combined 8decff6 | An injected failing evaluation test previously escaped make unit. The new discovery step detected it. A changed query passed format validation and failed the new digest gate. Independent review added the missing D5 pre-beta check. Combined make verify passed. |
+| #1 at 06261b8 | The encryption test initially lacked a live WAL. Default creation also produced a 0644 sidecar. Explicit WAL and exclusive 0600 file creation in a 0700 directory passed. Checked private live files, memory temp mode, FULL sync, writer output, restart, ordinary SQLite rejection, absent and wrong keys, unchanged DB bytes and correct FTS result. Both reviewers reproduced the experiment. |
+| #2 at b44d0b3, ac86631 and a8074a5 | Run ./scripts/cargo test --locked --workspace --test scope --test registration. Nested selection and UUID format failed before implementation. Review moved policy to pm-core. Relative roots now return Invalid. All six tests passed. |
+| #1 at 643e65d and 2d8f2cc | The socket tests now in make smoke reproduced a 0755 socket, unsafe paths and failure to restart after kill before fixes. Review identified a replaceable ancestor. Both reviewers confirmed all ten socket checks after repair, including unrelated listener preservation and version and unknown-field denial. |
+| Combined 2d8f2cc | make verify passed including make unit, make integration, make smoke, formatting, Clippy with warnings denied, doc tests, planning and fixture validation. 34 Python tests and 12 Rust tests passed, plus the locked health probe. No ignored Rust tests. |
+
+### Limits and decisions
+
+#14 still needs reproduction on integrated main. The local reviews used the integration branch and isolated worker revisions. No external evidence was posted. No supported-platform CI result is available for this local revision.
+
+The experiment checks files present during inspection. It cannot exclude already removed temporary files or certify production logging. No personal credentials were accessed. No Keychain exercise, persistent project isolation, production daemon write, queue, recovery, end-to-end lifecycle, hybrid evaluation, hook timing, installer, disk-full test or seven-day trial has passed here. The scope registry is volatile. D3 adoption and the disposable Keychain exercise remain pending. No release artifact was built.

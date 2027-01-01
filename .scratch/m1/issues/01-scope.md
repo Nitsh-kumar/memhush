@@ -1,5 +1,5 @@
 # SCOPE-01 · Project identity cases
-Status: ready-for-agent
+Status: verified
 Scope: crates/pm-core/tests
 Blocked by:
 

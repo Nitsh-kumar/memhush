@@ -1,17 +1,18 @@
 # Harness setup
 
-Run `make verify` for the full suite. Evaluation currently validates fixture structure only.
+Run `make verify` for all local gates. See the [V1 matrix and evidence](evidence/v1-readiness.md) for remaining release requirements.
 
 ## What is covered now
 
-- `pm-core`: bi-temporal resolution (future corrections do not change
-  today), default-deny grants, ID uniqueness.
-- `pm-store`: append + forget on the in-memory test store.
-- `pm-daemon`: `memory.health` via `scripts/smoke.sh`.
+- `pm-core` checks effective-time selection, default denial across all five host variants and four permissions, and ID uniqueness.
+- `pm-store` tests in-memory append and forget, plus confirmed canonical registration, aliases, nested roots and denial of unknown paths.
+- The SEC-01 experiment uses test-only SQLCipher with vendored OpenSSL. A clean build needs a C compiler, Make and Perl. Run `./scripts/cargo test --locked -p pm-store --test encryption` with Python 3 and ordinary SQLite available. A disposable child writes FTS5 data and the parent tests reopening and denial.
+- `make smoke` checks locked health, socket modes, unsafe directories, exclusive startup, stale socket recovery and malformed health envelopes. Use a physical absolute path in a private 0700 directory.
+- Evaluation validates the frozen fixture digest and exercises the validator CLI with malformed copies. No engine scores are produced.
 
 ## What is not covered (in order)
 
-1. SEC-01: SQLCipher + Keychain + FTS5 spike — no storage code exists yet.
+1. SEC-01 production storage, Keychain, permanent key loss and daemon unlock.
 2. Protocol failure tests from `docs/protocol.md` (kill-after-commit,
    forget-then-retry, purge generation, revoke-while-queued).
 3. FIND-01: run `eval/golden.jsonl` against lexical and hybrid search.

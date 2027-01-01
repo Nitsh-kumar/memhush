@@ -1,5 +1,5 @@
 # FIND-01 · Check evaluation inputs
-Status: ready-for-agent
+Status: verified
 Scope: eval
 Blocked by:
 
