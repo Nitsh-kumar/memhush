@@ -104,3 +104,47 @@ class SocketBoundary(unittest.TestCase):
         self.path = self.root / "second.sock"
         self.denied()
         self.assertFalse(self.path.exists())
+
+    def test_unrelated_listener_is_preserved(self):
+        with socket.socket(socket.AF_UNIX) as other:
+            other.bind(str(self.path))
+            self.path.chmod(0o600)
+            other.listen(4)
+            inode = self.path.stat().st_ino
+            self.denied()
+            self.assertEqual(self.path.stat().st_ino, inode)
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(2)
+                client.connect(str(self.path))
+
+    def request(self, **overrides):
+        request = {"id": "denial", "v": 1, "method": "memory.health", "params": {}}
+        request.update(overrides)
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(2)
+            client.connect(str(self.path))
+            client.sendall(json.dumps(request).encode() + b"\n")
+            with client.makefile() as replies:
+                return json.loads(replies.readline())
+
+    def test_rejects_unknown_fields_and_versions_without_echoing_input(self):
+        self.healthy(self.launch())
+        for fields, code in [
+            ({"root": "synthetic"}, "invalid"),
+            ({"params": {"text": "synthetic"}}, "invalid"),
+            ({"v": 2}, "unsupported_version"),
+        ]:
+            with self.subTest(code=code):
+                self.assertEqual(self.request(**fields), {
+                    "id": "denial", "v": 1, "ok": False, "error": {"code": code}
+                })
+
+    def test_rejects_replaceable_ancestor(self):
+        shared = self.root / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)
+        private = shared / "private"
+        private.mkdir(mode=0o700)
+        self.path = private / "test.sock"
+        self.denied()
+        self.assertFalse(self.path.exists())

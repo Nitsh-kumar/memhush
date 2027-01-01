@@ -35,7 +35,10 @@ fn handle(mut stream: UnixStream) {
     let Some(id) = request["id"].as_str() else {
         return;
     };
-    let reply = if request["v"] == 1
+    let reply = if request["v"].as_u64().is_some_and(|version| version != 1) {
+        json!({"v":1,"id":id,"ok":false,"error":{"code":"unsupported_version"}})
+    } else if request["v"] == 1
+        && request.as_object().is_some_and(|fields| fields.len() == 4)
         && request["method"] == "memory.health"
         && request["params"] == json!({})
     {
