@@ -30,6 +30,21 @@ impl Id {
     }
 }
 
+impl std::str::FromStr for Id {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let id = uuid::Uuid::parse_str(value).map_err(|_| ())?;
+        if id.get_version_num() != 4
+            || id.get_variant() != uuid::Variant::RFC4122
+            || id.to_string() != value
+        {
+            return Err(());
+        }
+        Ok(Self(id.into_bytes()))
+    }
+}
+
 impl fmt::Display for Id {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&uuid::Uuid::from_bytes(self.0), f)

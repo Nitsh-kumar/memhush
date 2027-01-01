@@ -311,3 +311,29 @@ class CliHealth(unittest.TestCase):
                     self.assertNotIn(b"synthetic-project\nspoof", result.stderr)
                 with self.assertRaises(BlockingIOError):
                     server.accept()
+
+    def test_register_rejects_invalid_project_receipt(self):
+        cli = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug/memhush"
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as server:
+            root = Path(directory).resolve()
+            path = root / "setup.sock"
+            server.bind(str(path))
+            server.listen()
+            server.settimeout(3)
+            path.chmod(0o600)
+            with subprocess.Popen([cli, "register", root], env=dict(os.environ, MEMHUSH_SOCKET=str(path)),
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
+                client.stdin.write(b"yes\n")
+                client.stdin.flush()
+                with server.accept()[0] as connection:
+                    connection.settimeout(3)
+                    with connection.makefile() as reader:
+                        request = json.loads(reader.readline())
+                    reply = dict(v=1, id=request["id"], ok=True, result=dict(
+                        canonical_root=str(root), generation=1, project_id="synthetic-invalid"))
+                    connection.sendall(json.dumps(reply).encode() + b"\n")
+                out, err = client.communicate(timeout=3)
+                self.assertEqual(client.returncode, 1)
+                self.assertEqual(out, b"")
+                self.assertNotIn(b"synthetic-invalid", err)
+                self.assertEqual(request["params"]["expected_root"], str(root))

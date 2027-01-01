@@ -187,7 +187,22 @@ impl Vault {
     /// # Errors
     /// Denies unconfirmed, invalid or inaccessible roots and storage failures.
     pub fn register(&mut self, path: &Path, confirmed: bool) -> Result<Project, StoreError> {
+        self.register_checked(path, confirmed, None)
+    }
+
+    /// Bind a preview to the same canonical string used for insertion.
+    /// # Errors
+    /// Rejects a redirected preview before changing the registry.
+    pub fn register_checked(
+        &mut self,
+        path: &Path,
+        confirmed: bool,
+        expected: Option<&str>,
+    ) -> Result<Project, StoreError> {
         let canonical = crate::registry::canonical_directory(path)?;
+        if expected.is_some_and(|root| canonical.to_str() != Some(root)) {
+            return Err(StoreError::Invalid);
+        }
         let root =
             ProjectRoots::confirmed_root(&canonical, confirmed).ok_or(StoreError::Invalid)?;
         let id = Id::new();

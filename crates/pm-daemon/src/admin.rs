@@ -72,11 +72,19 @@ impl State {
                 self.vault.take().ok_or(StoreError::Locked)?.lock()?;
                 Ok(json!({"locked":true}))
             }
-            "admin.register" if params.as_object().is_some_and(|p| p.len() == 2) => {
+            "admin.register"
+                if params.as_object().is_some_and(|p| {
+                    p.len() == 2 + usize::from(p.contains_key("expected_root"))
+                }) =>
+            {
                 let vault = self.vault.as_mut().ok_or(StoreError::Locked)?;
                 let root = params["root"].as_str().ok_or(StoreError::Invalid)?;
                 let confirmed = params["confirmed"].as_bool().ok_or(StoreError::Invalid)?;
-                let project = vault.register(Path::new(root), confirmed)?;
+                let expected = params
+                    .get("expected_root")
+                    .map(|v| v.as_str().ok_or(StoreError::Invalid))
+                    .transpose()?;
+                let project = vault.register_checked(Path::new(root), confirmed, expected)?;
                 Ok(
                     json!({"project_id":project.id.to_string(), "generation":project.generation,
                          "canonical_root":project.canonical_root}),

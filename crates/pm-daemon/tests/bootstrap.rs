@@ -401,3 +401,33 @@ fn cli_confirms_the_physical_project_before_registration() {
             .eq(&original)
     );
 }
+
+#[test]
+fn confirmed_root_must_still_match_before_insertion() {
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let (_daemon, mut client) = launch(&dir);
+    assert_eq!(
+        call(&mut client, "admin.init", json!({"accept_key_loss":true}))["ok"],
+        true
+    );
+    assert_eq!(call(&mut client, "admin.unlock", json!({}))["ok"], true);
+    let project = tempfile::tempdir().unwrap();
+    let root = project
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("synthetic-project");
+    std::fs::create_dir(&root).unwrap();
+    let request = json!({"root":root,"expected_root":root,"confirmed":true});
+    let other = tempfile::tempdir().unwrap();
+    std::fs::remove_dir(&root).unwrap();
+    std::os::unix::fs::symlink(other.path(), &root).unwrap();
+    assert_eq!(
+        call(&mut client, "admin.register", request.clone())["error"]["code"],
+        "invalid"
+    );
+    std::fs::remove_file(&root).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    assert_eq!(call(&mut client, "admin.register", request)["ok"], true);
+}

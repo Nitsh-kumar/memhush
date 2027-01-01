@@ -284,3 +284,23 @@ fn a_checkout_cannot_host_the_private_store() {
     assert!(keys.load().is_err());
     assert_eq!(fs::read_dir(path).unwrap().count(), 0);
 }
+
+#[test]
+fn mismatched_preview_never_inserts_the_redirected_project() {
+    let (_dir, path, keys) = fixture();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let preview = path.join("synthetic-project");
+    std::os::unix::fs::symlink(other.path(), &preview).unwrap();
+    assert!(matches!(
+        vault.register_checked(&preview, true, Some(preview.to_str().unwrap())),
+        Err(StoreError::Invalid)
+    ));
+    vault.lock().unwrap();
+    let vault = Vault::unlock(&path, &keys).unwrap();
+    assert!(matches!(
+        vault.resolve(other.path()),
+        Err(StoreError::NotFound)
+    ));
+}

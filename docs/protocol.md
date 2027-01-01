@@ -12,7 +12,7 @@ Transport IDs occupy 1 to 256 UTF-8 bytes after JSON decoding. This leaves room 
 
 ## Setup and session messages
 
-All requests have the common envelope above. Use an empty params object for no arguments. The session field is required after opening a session, except for health. Bootstrap methods below run on a trusted local connection without a session. No administrative methods are forwarded from agent input. Before a project exists, use admin.register to create its registry entry. Repeated registration of the same root returns the existing entry without changing generation.
+All requests have the common envelope above. Use an empty params object for no arguments. The session field is required after opening a session, except for health. Bootstrap methods below run on a trusted local connection without a session. No administrative methods are forwarded from agent input. Before a project exists, use admin.register to create its registry entry. The CLI must send the exact canonical path it displayed as expected_root. If present, reject a mismatch before insertion using the same resolution as the registry write. Repeated registration of the same root returns the existing entry without changing generation.
 
 | Method | Required params | Success result |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ All requests have the common envelope above. Use an empty params object for no a
 | admin.init | accept_key_loss=true | initialized=true, locked=true. Refuse existing stores |
 | admin.unlock | none | locked=false, schema_version. Obtain key from credential store |
 | admin.lock | none | locked=true after lifecycle cleanup. Also valid before project registration |
-| admin.register | root, confirmed=true | project_id, generation, canonical_root |
+| admin.register | root, confirmed=true, optional expected_root | project_id, generation, canonical_root |
 | admin.enroll | host, trust_acknowledged=true | adapter_id bound to that host. No grants |
 | session.open | root, role set to local or adapter, adapter_id required only for adapter | session, generation. Validate enrolled adapter and canonical root. A session alone grants no data access |
 

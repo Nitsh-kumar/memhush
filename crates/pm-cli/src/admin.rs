@@ -85,8 +85,14 @@ pub fn register(path: &std::path::Path) -> io::Result<()> {
     if canonical.canonicalize()? != canonical {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let result: Registered = request("admin.register", &json!({"root":root,"confirmed":true}))?;
-    if result.canonical_root != root || result.generation == 0 || result.project_id.is_empty() {
+    let result: Registered = request(
+        "admin.register",
+        &json!({"root":root,"expected_root":root,"confirmed":true}),
+    )?;
+    if result.canonical_root != root
+        || result.generation == 0
+        || result.project_id.parse::<pm_core::Id>().is_err()
+    {
         return Err(io::ErrorKind::InvalidData.into());
     }
     println!("Project registered.");
