@@ -557,6 +557,18 @@ fn lock_close_error_leaves_the_daemon_disabled() {
         )["error"]["code"],
         "locked"
     );
+    // Reopen with the disposable provider to distinguish cleared sessions
+    // from sessions that were only masked while the vault was unavailable.
+    server.state.lock().unwrap().vault = Some(Vault::unlock(&dir, &keys).unwrap());
+    assert_eq!(
+        exchange(&mut user, "memory.status", json!({}), Some(&sid))["error"]["code"],
+        "forbidden"
+    );
+    let fresh = open_session(&mut admin, root.path());
+    assert_eq!(
+        exchange(&mut admin, "memory.status", json!({}), Some(&fresh))["ok"],
+        true
+    );
     for (client, worker) in [(user, user_worker), (admin, admin_worker)] {
         drop(client);
         worker.join().unwrap();

@@ -68,15 +68,31 @@ fn losing_the_only_key_blocks_unlock_and_reinitialization() {
     let account = pm_core::Id::new().to_string();
     let keys = MacKeychain::new(chain, &account);
     pm_store::Vault::initialize(&path, &keys, true).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut vault = pm_store::Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let text = "synthetic key loss fixture";
+    let saved = vault.save_local(&project, &ticket, text).unwrap();
+    vault.lock().unwrap();
     drop(keys);
     let reopened = SecKeychain::open(&fixture).unwrap();
     let keys = MacKeychain::new(reopened.clone(), &account);
-    pm_store::Vault::unlock(&path, &keys)
+    let vault = pm_store::Vault::unlock(&path, &keys).unwrap();
+    let stored = vault
+        .next_revision(&project, saved.fact_id, 0)
         .unwrap()
-        .lock()
         .unwrap();
+    assert!(stored.text.eq(text));
+    assert_eq!(stored.id, saved.revision_id);
+    vault.lock().unwrap();
     let database = path.join("memory.db");
     let original = std::fs::read(&database).unwrap();
+    assert!(
+        !original
+            .windows(text.len())
+            .any(|bytes| bytes == text.as_bytes())
+    );
     let (_, item) = reopened
         .find_generic_password("memhush.database.v1", &account)
         .unwrap();
