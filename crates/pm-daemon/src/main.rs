@@ -93,6 +93,8 @@ fn handle(
             // The opaque ID cannot be truncated or replaced.
             return Ok(());
         }
+        #[cfg(all(test, target_os = "macos"))]
+        crash::before_delivery(&reply);
         stream.write_all(frame.as_bytes())?;
     }
 }
@@ -181,3 +183,6 @@ fn response(line: &[u8], state: &mut State, session: &mut Option<pm_core::Id>) -
         }
     })
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod crash;
