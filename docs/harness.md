@@ -18,7 +18,7 @@ Run `make verify` for all local gates. See the [V1 matrix and evidence](evidence
    forget-then-retry, purge generation, revoke-while-queued).
 3. FIND-01: run `eval/golden.jsonl` against lexical and hybrid search.
 4. Hook p50/p95/p99 across 1,000 invocations including startup.
-5. Cross-project leak checks (SCOPE-01) against the encrypted fixture.
+5. Cross-project checks with populated daemon sessions. Vault tests cover encrypted counts and guessed IDs using direct synthetic inserts.
 
 Fixtures must be synthetic. Never put real prompts in `eval/` or `tests/`.
 
@@ -46,6 +46,10 @@ The repo vendors six Matt Pocock skills from the local mattpocock-skills 1.3.1 d
 Each launch writes the ticket, scope and launch commit once to `fleet.json` in that worktree's Git metadata directory. The assignment survives edits to either checkout's tickets and advances of main. Keep the worker on its original task branch. Changing status or dependencies affects new launches only. An active checkout reserves its original scope until removed. Missing assignments block scheduling and audit. Verify the launch commit and scope independently before migrating older workers. Never guess them from the latest ticket.
 
 Audit combines the paths changed from launch to HEAD, from HEAD to the index, from the index to disk and nonignored untracked paths. An edit in one layer cannot hide a change in another. Run from the worker root. For workers created before this runner update, invoke `python3 ../../scripts/fleet.py audit` from the original checkout under .worktrees to use the coordinator's updated runner. Worktrees share local privileges, so this is an accidental-change check, not an isolation mechanism for hostile agents.
+
+## Schema compatibility
+
+The reviewed schema v3 requires project-scoped revision IDs and sequences. The interim synthetic schema at 9fd9a0f lacks one of these constraints. It is unsupported and fails closed. Use a fresh disposable fixture for that experimental build. Keep any existing store intact. The upgrade tests cover v1 and v2, including a simulated schema creation failure in v2.
 
 ## Interrupted initialization
 
