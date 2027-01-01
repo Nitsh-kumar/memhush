@@ -52,6 +52,8 @@ pub struct State {
     dir: PathBuf,
     vault: Option<Vault>,
     sessions: HashMap<Id, Session>,
+    #[cfg(test)]
+    close_vault: fn(Vault) -> Result<(), StoreError>,
 }
 
 impl State {
@@ -60,6 +62,8 @@ impl State {
             dir: dir.to_owned(),
             vault: None,
             sessions: HashMap::new(),
+            #[cfg(test)]
+            close_vault: Vault::lock,
         }
     }
 
@@ -187,7 +191,11 @@ impl State {
             }
             "admin.lock" if params == &json!({}) => {
                 self.sessions.clear();
-                self.vault.take().ok_or(StoreError::Locked)?.lock()?;
+                let vault = self.vault.take().ok_or(StoreError::Locked)?;
+                #[cfg(test)]
+                (self.close_vault)(vault)?;
+                #[cfg(not(test))]
+                vault.lock()?;
                 Ok(json!({"locked":true}))
             }
             "admin.register"

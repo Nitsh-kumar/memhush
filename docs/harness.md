@@ -10,13 +10,14 @@ Run `make verify` for all local gates. See the [V1 matrix and evidence](evidence
 - On macOS, `./scripts/cargo test --locked --workspace --test bootstrap --test vault --test keychain` exercises the encrypted registry, isolated disposable Keychains, restart locked and wrong-key denial with a pending WAL. The bootstrap test builds the CLI offline through Cargo and checks setup consent, lock transitions, registration and redirected paths. The daemon requires an explicit absolute MEMHUSH_KEYCHAIN path. Never use personal entries. Linux runs Vault tests with disposable in-memory keys and lacks daemon unlock.
 - The daemon tests cover populated scope denial and bounded request admission. `./scripts/cargo test --locked -p pm-daemon --bin memhush-daemon lock_` exercises priority lock at capacity, cancellation before commit, suppression of undelivered history and delivery of committed ticket receipts. The full daemon binary test suite on macOS also kills a disposable daemon between save commit and reply and tests replay after restart.
 - `./scripts/cargo test --locked -p pm-store --lib killed_migration_rolls_back_and_can_retry` interrupts a disposable v5-to-v6 upgrade before commit and checks rollback, successful retry, and preservation of a project, fact and receipt.
+- `./scripts/cargo test --locked -p pm-store --test vault fixture_denies` checks old save replay after synthetic forget, ticket pruning and purge, including a substituted generation. The tests set up lifecycle state through encrypted fixtures and use the production save API to check denial.
 - `make smoke` checks locked health, socket modes, unsafe directories, exclusive startup, stale socket recovery and malformed health envelopes. Use a physical absolute path in a private 0700 directory.
 - Evaluation validates the frozen fixture digest and exercises the validator CLI with malformed copies. No engine scores are produced.
 
 ## What is not covered (in order)
 
 1. Human setup comprehension walkthrough and continuous observation of temporary files during synthetic writes.
-2. Protocol failure tests from `docs/protocol.md` for forget-then-retry, purge generation and revocation while queued. Repeat migration interruption once grants are persisted.
+2. Production forget, purge, cleanup and daemon reauthorization. Revocation while queued remains pending. Repeat migration interruption once grants are persisted.
 3. FIND-01: run `eval/golden.jsonl` against lexical and hybrid search.
 4. Hook p50/p95/p99 across 1,000 invocations including startup.
 5. Cross-project checks for corrections, deletion, search and pins once those operations are available.

@@ -508,3 +508,57 @@ fn lock_rolls_back_a_save_that_has_not_committed() {
         1
     );
 }
+
+#[test]
+fn lock_close_error_leaves_the_daemon_disabled() {
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let keys = Keys::default();
+    let dir = fixture.path().canonicalize().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    vault.register(root.path(), true).unwrap();
+    let mut state = State::new(&dir);
+    state.vault = Some(vault);
+    state.close_vault = |vault| {
+        vault.lock().unwrap();
+        Err(StoreError::Locked)
+    };
+    let server = Arc::new(crate::Server::new(state));
+    let (mut user, user_worker) = observed_client(&server, |_| {});
+    let (mut admin, admin_worker) = observed_client(&server, |_| {});
+
+    let sid = open_session(&mut user, root.path());
+    assert_eq!(
+        exchange(&mut user, "memory.status", json!({}), Some(&sid))["ok"],
+        true
+    );
+    assert_eq!(
+        exchange(&mut admin, "admin.lock", json!({}), None)["error"]["code"],
+        "locked"
+    );
+    assert_eq!(
+        exchange(&mut admin, "memory.health", json!({}), None)["result"]["locked"],
+        true
+    );
+    assert_eq!(
+        exchange(&mut user, "memory.status", json!({}), Some(&sid))["error"]["code"],
+        "locked"
+    );
+    assert_eq!(
+        exchange(
+            &mut admin,
+            "session.open",
+            json!({"root":root.path(),"role":"local"}),
+            None
+        )["error"]["code"],
+        "locked"
+    );
+    for (client, worker) in [(user, user_worker), (admin, admin_worker)] {
+        drop(client);
+        worker.join().unwrap();
+    }
+}
