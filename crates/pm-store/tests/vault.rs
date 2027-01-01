@@ -340,6 +340,25 @@ fn encrypted_scope_fixture_rejects_cross_project_revision_links() {
         Some(rusqlite::ErrorCode::ConstraintViolation)
     );
     assert_eq!(insert(first.id).unwrap(), 1);
+    let another = pm_core::Id::new();
+    db.execute(
+        "INSERT INTO facts(project_id,id) VALUES(?1,?2)",
+        [first.id.as_bytes(), another.as_bytes()],
+    )
+    .unwrap();
+    let duplicate = db.execute(
+        "INSERT INTO revisions(project_id,fact_id,id,sequence,text,source,effective_at,recorded_at)
+         SELECT project_id,?1,id,sequence+1,text,source,effective_at,recorded_at FROM revisions WHERE id=?2",
+        [another.as_bytes(),revision.as_bytes()]);
+    assert_eq!(
+        duplicate.unwrap_err().sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    );
+    db.execute(
+        "DELETE FROM facts WHERE project_id=?1 AND id=?2",
+        [first.id.as_bytes(), another.as_bytes()],
+    )
+    .unwrap();
     db.close().unwrap();
     let vault = Vault::unlock(&path, &keys).unwrap();
     assert_eq!(vault.resolve(&a).unwrap(), first);
@@ -465,4 +484,24 @@ fn interrupted_schema_creation_rolls_back_before_retry() {
     assert_eq!(restored.id, project);
     assert_eq!(restored.generation, 7);
     assert_eq!(vault.fact_count(&restored).unwrap(), 0);
+}
+
+#[test]
+fn matching_column_names_cannot_substitute_for_scope_constraints() {
+    let (_dir, path, keys) = fixture();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+    db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+        .unwrap();
+    db.execute_batch(
+        "ALTER TABLE revisions RENAME TO original;
+        CREATE TABLE revisions AS SELECT * FROM original;
+        DROP TABLE original;",
+    )
+    .unwrap();
+    db.close().unwrap();
+    assert!(matches!(
+        Vault::unlock(&path, &keys),
+        Err(StoreError::Locked)
+    ));
 }

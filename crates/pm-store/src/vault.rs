@@ -10,13 +10,12 @@ use std::path::Path;
 
 const DATABASE: &str = "memory.db";
 const VERSION: u32 = 3;
-const FACTS: &str = "
-CREATE TABLE facts (
+const FACTS: &str = "CREATE TABLE facts (
     project_id BLOB NOT NULL REFERENCES projects(id),
     id BLOB NOT NULL CHECK(length(id) = 16),
     PRIMARY KEY(project_id, id)
-) STRICT;
-CREATE TABLE revisions (
+) STRICT";
+const REVISIONS: &str = "CREATE TABLE revisions (
     sequence INTEGER NOT NULL CHECK(sequence > 0),
     project_id BLOB NOT NULL,
     fact_id BLOB NOT NULL,
@@ -27,11 +26,13 @@ CREATE TABLE revisions (
     effective_at TEXT NOT NULL,
     recorded_at TEXT NOT NULL,
     PRIMARY KEY(project_id, sequence),
+    UNIQUE(project_id, id),
     UNIQUE(project_id, fact_id, id),
     FOREIGN KEY(project_id, fact_id) REFERENCES facts(project_id, id) ON DELETE CASCADE,
     FOREIGN KEY(project_id, fact_id, prior_revision_id) REFERENCES revisions(project_id, fact_id, id)
-) STRICT;
-CREATE INDEX revision_history ON revisions(project_id, fact_id, sequence)";
+) STRICT";
+const HISTORY_INDEX: &str =
+    "CREATE INDEX revision_history ON revisions(project_id, fact_id, sequence)";
 const PROJECTS: &str = "CREATE TABLE projects (
     id BLOB PRIMARY KEY NOT NULL CHECK(length(id) = 16),
     root TEXT NOT NULL UNIQUE,
@@ -94,6 +95,31 @@ fn configure(db: &Connection) -> Result<(), StoreError> {
         .map_err(|_| StoreError::Locked)
 }
 
+// These objects were introduced together in v3. Only accept the DDL emitted
+// by the supported migration, including composite keys and predecessor links.
+fn fact_schema(db: &Connection, create: bool) -> Result<(), StoreError> {
+    for (name, ddl) in [
+        ("facts", FACTS),
+        ("revisions", REVISIONS),
+        ("revision_history", HISTORY_INDEX),
+    ] {
+        if create {
+            db.execute_batch(ddl).map_err(|_| StoreError::Locked)?;
+        }
+        let actual: String = db
+            .query_one(
+                "SELECT sql FROM sqlite_schema WHERE name=?1 AND type IN ('table','index')",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(|_| StoreError::Locked)?;
+        if actual != ddl {
+            return Err(StoreError::Locked);
+        }
+    }
+    Ok(())
+}
+
 impl Vault {
     /// Create a new encrypted store and close it before returning.
     /// # Errors
@@ -138,7 +164,7 @@ impl Vault {
         tx.pragma_update(None, "application_id", APP_ID)
             .map_err(|_| StoreError::Locked)?;
         tx.execute_batch(PROJECTS).map_err(|_| StoreError::Locked)?;
-        tx.execute_batch(FACTS).map_err(|_| StoreError::Locked)?;
+        fact_schema(&tx, true)?;
         tx.pragma_update(None, "user_version", VERSION)
             .map_err(|_| StoreError::Locked)?;
         tx.commit().map_err(|_| StoreError::Locked)?;
@@ -182,15 +208,11 @@ impl Vault {
         }
         tx.prepare("SELECT id, root, generation FROM projects LIMIT 0")
             .map_err(|_| StoreError::Locked)?;
+        fact_schema(&tx, version < 3)?;
         if version < 3 {
-            tx.execute_batch(FACTS).map_err(|_| StoreError::Locked)?;
             tx.pragma_update(None, "user_version", VERSION)
                 .map_err(|_| StoreError::Locked)?;
         }
-        tx.prepare("SELECT project_id, id FROM facts LIMIT 0")
-            .map_err(|_| StoreError::Locked)?;
-        tx.prepare("SELECT project_id, fact_id, id, prior_revision_id, sequence, text, source, effective_at, recorded_at FROM revisions LIMIT 0")
-            .map_err(|_| StoreError::Locked)?;
         tx.commit().map_err(|_| StoreError::Locked)?;
         db.set_db_config(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
             .map_err(|_| StoreError::Locked)?;
