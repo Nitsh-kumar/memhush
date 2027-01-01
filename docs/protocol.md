@@ -8,6 +8,8 @@ Use a per-user Unix socket with newline-delimited UTF-8 JSON, one reply per requ
 
 The daemon trusts the operating system account. Role selection by trusted clients prevents accidental misuse only. A shell running as that account can act as a local administrator. Before onboarding, disclose this and require a trusted host or external sandbox that denies independent access to the CLI, socket, files and credential store. An untrusted host with unrestricted shell access is unsupported. The adapter must run on the trusted side of any sandbox.
 
+Transport IDs occupy 1 to 256 UTF-8 bytes after JSON decoding. This leaves room for a matching reply within the 64 KiB limit, which includes the newline. Reject out-of-range IDs with invalid when the matching error fits. Close without a partial response if the ID cannot be echoed within the limit, or a frame is oversized, undecodable, incomplete or lacks a string ID. Clients must reconnect after closure and follow the original ticket rules for any unconfirmed mutation.
+
 ## Setup and session messages
 
 All requests have the common envelope above. Use an empty params object for no arguments. The session field is required after opening a session, except for health. Bootstrap methods below run on a trusted local connection without a session. No administrative methods are forwarded from agent input. Before a project exists, use admin.register to create its registry entry. Repeated registration of the same root returns the existing entry without changing generation.

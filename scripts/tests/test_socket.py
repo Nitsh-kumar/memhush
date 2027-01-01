@@ -197,4 +197,25 @@ class SocketBoundary(unittest.TestCase):
         health = b'{"v":1,"id":"","method":"memory.health","params":{}}\n'
         frame = health.replace(b'""', b'"' + b"x" * (65536 - len(health)) + b'"')
         self.assertEqual(len(frame), 65536)
-        self.assertLessEqual(len(self.exchange_bytes(frame)), 65536)
+        self.assertEqual(self.exchange_bytes(frame), b"")
+
+    def test_id_budget_counts_utf8_bytes(self):
+        self.healthy(self.launch())
+        accepted = "é" * 128
+        self.assertEqual(self.request(id=accepted), {
+            "v": 1, "id": accepted, "ok": True, "result": {"v": 1, "locked": True}
+        })
+        for invalid in ("", accepted + "x"):
+            self.assertEqual(self.request(id=invalid), {
+                "v": 1, "id": invalid, "ok": False, "error": {"code": "invalid"}
+            })
+
+    def test_partial_request_expires(self):
+        process = self.launch()
+        self.healthy(process)
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(4)
+            client.connect(str(self.path))
+            client.sendall(b"{")
+            self.assertEqual(client.recv(1), b"")
+        self.healthy(process)
