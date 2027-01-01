@@ -2,6 +2,14 @@
 
 Use [Issues](https://github.com/Nitsh-kumar/memhush/issues) for work and evidence, [milestones](https://github.com/Nitsh-kumar/memhush/milestones) for release scope, and [pull requests](https://github.com/Nitsh-kumar/memhush/pulls) for review. Public discussion must use synthetic data. Keep personal paths, private memories, credentials and sensitive security reports out of issues, commits and Actions output.
 
+For suspected vulnerabilities, follow the [private reporting instructions](../SECURITY.md).
+
+## Merging into main
+
+Open a pull request from a short-lived branch. Bring it up to date with `main`, resolve review conversations and wait for both `verify (macos-latest)` and `verify (ubuntu-latest)` to pass. Use squash merge. GitHub blocks direct pushes, force pushes and deletion of `main`.
+
+While there is one maintainer, GitHub requires zero approving votes. Record the independent review and verification evidence in the pull request before merging.
+
 ## From request to release
 
 1. File a work request or reproducible bug. During triage, link duplicates and assign a requirement ID, priority, milestone and acceptance examples. Use needs-info if an answer is missing.

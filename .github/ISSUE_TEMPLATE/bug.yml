@@ -5,7 +5,9 @@ labels: ["bug", "needs-triage"]
 body:
   - type: markdown
     attributes:
-      value: Public issue. Exclude private memories, secrets and sensitive security details.
+      value: |
+        This issue is public. Exclude private memories and secrets.
+        [Report suspected vulnerabilities privately](https://github.com/Nitsh-kumar/memhush/security/advisories/new).
   - type: input
     id: version
     attributes:
