@@ -263,3 +263,82 @@ fn missing_and_wrong_keychains_preserve_the_original_store() {
     assert_eq!(call(&mut client, "admin.unlock", json!({}))["ok"], true);
     assert!(call(&mut client, "admin.register", register)["result"].eq(&identity));
 }
+
+// Cargo only exports CARGO_BIN_EXE for binaries in this package. Resolve the
+// sibling CLI from Cargo's build output, including with custom target paths.
+fn build_cli() -> std::path::PathBuf {
+    let build = Command::new(env!("CARGO"))
+        .args([
+            "build",
+            "--offline",
+            "--locked",
+            "-p",
+            "pm-cli",
+            "--message-format=json",
+        ])
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "CLI build failed");
+    String::from_utf8(build.stdout)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            let artifact: Value = serde_json::from_str(line).ok()?;
+            if artifact["target"]["name"] != "memhush" {
+                return None;
+            }
+            artifact["executable"]
+                .as_str()
+                .map(std::path::PathBuf::from)
+        })
+        .expect("missing CLI binary")
+}
+
+#[test]
+fn cli_requires_consent_and_reports_real_lock_state() {
+    let cli = build_cli();
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let (_daemon, _client) = launch(&dir);
+    let run = |command: &str, input: &[u8], expected: i32| {
+        let mut process = Command::new(&cli)
+            .arg(command)
+            .env("MEMHUSH_SOCKET", dir.join("test.sock"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        process.stdin.take().unwrap().write_all(input).unwrap();
+        let output = process.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(expected));
+        check_private(&output.stderr);
+        check_private(&output.stdout);
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    for input in [b"no\n".as_slice(), b"", b"yes please\n"] {
+        let (out, warning) = run("init", input, 1);
+        assert_eq!(out, "");
+        assert!(warning.contains("unrecoverable"));
+        assert!(warning.contains("same account"));
+        assert!(warning.contains("integrations are off"));
+        assert!(!dir.join("memory.db").exists());
+    }
+    assert_eq!(
+        run("init", b"yes\n", 0).0,
+        "Encrypted store initialized and locked.\n"
+    );
+    run("init", b"yes\n", 1);
+    assert_eq!(run("status", b"", 0).0, "locked\n");
+    assert_eq!(run("unlock", b"", 0).0, "unlocked\n");
+    assert_eq!(run("status", b"", 0).0, "unlocked\n");
+    assert_eq!(
+        run("doctor", b"", 0).0,
+        "Private socket verified. Protocol v1. Store is unlocked.\n"
+    );
+    assert_eq!(run("lock", b"", 0).0, "locked\n");
+    assert_eq!(run("status", b"", 0).0, "locked\n");
+}

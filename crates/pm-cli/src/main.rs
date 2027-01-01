@@ -1,4 +1,5 @@
 //! Local administrative client. No direct access to the store or Keychain.
+mod admin;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -103,8 +104,11 @@ fn main() {
     ) {
         (Some("status"), None) => health(false),
         (Some("doctor"), None) => health(true),
+        (Some("init"), None) => admin::init(),
+        (Some("unlock"), None) => admin::unlock(),
+        (Some("lock"), None) => admin::lock(),
         _ => {
-            eprintln!("usage: memhush <status|doctor>");
+            eprintln!("usage: memhush <status|doctor|init|unlock|lock>");
             std::process::exit(2);
         }
     };
