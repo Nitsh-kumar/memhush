@@ -7,12 +7,11 @@ struct LocalKeys;
 #[cfg(target_os = "macos")]
 fn provider() -> Result<pm_store::MacKeychain, StoreError> {
     use security_framework::os::macos::keychain::SecKeychain;
-    // An explicitly selected Keychain must never fall back to the login Keychain.
-    let chain = match std::env::var_os("MEMHUSH_KEYCHAIN") {
-        Some(path) => SecKeychain::open(path),
-        None => SecKeychain::default(),
+    let path = std::env::var_os("MEMHUSH_KEYCHAIN").ok_or(StoreError::Locked)?;
+    if !Path::new(&path).is_absolute() {
+        return Err(StoreError::Locked);
     }
-    .map_err(|_| StoreError::Locked)?;
+    let chain = SecKeychain::open(path).map_err(|_| StoreError::Locked)?;
     Ok(pm_store::MacKeychain::new(chain, "primary"))
 }
 

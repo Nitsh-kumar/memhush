@@ -95,6 +95,15 @@ fn encrypted_bootstrap_and_restart() {
         "invalid"
     );
     assert!(!dir.join("memory.db").exists());
+    client.get_mut().write_all(br#"{"v":1,"id":"duplicate","method":"admin.init","params":{"accept_key_loss":false,"accept_key_loss":true}}
+"#).unwrap();
+    let mut reply = String::new();
+    client.read_line(&mut reply).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply).unwrap(),
+        json!({"v":1,"id":"duplicate","ok":false,"error":{"code":"invalid"}})
+    );
+    assert!(!dir.join("memory.db").exists());
     let init = json!({"accept_key_loss":true});
     assert_eq!(
         call(&mut client, "admin.init", init.clone())["result"],

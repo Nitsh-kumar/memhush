@@ -87,33 +87,68 @@ fn handle(mut stream: &UnixStream, state: &Mutex<State>) -> std::io::Result<()> 
     }
 }
 
-fn response(line: &[u8], state: &mut State) -> Option<Value> {
-    let request = serde_json::from_slice::<Value>(line).ok()?;
-    let id = request["id"].as_str()?;
-    let reply = if id.is_empty() || id.len() > ID_LIMIT {
-        json!({"v":1,"id":id,"ok":false,"error":{"code":"invalid"}})
-    } else if request["v"].as_u64().is_some_and(|version| version != 1) {
-        json!({"v":1,"id":id,"ok":false,"error":{"code":"unsupported_version"}})
-    } else if request["v"] == 1
-        && request.as_object().is_some_and(|fields| fields.len() == 4)
-        && request["params"].is_object()
-    {
-        match state.dispatch(
-            request["method"].as_str().unwrap_or_default(),
-            &request["params"],
-        ) {
-            Ok(result) => json!({"v":1,"id":id,"ok":true,"result":result}),
-            Err(error) => {
-                let code = match error {
-                    StoreError::Locked => "locked",
-                    StoreError::Invalid => "invalid",
-                    StoreError::NotFound => "not_found",
-                };
-                json!({"v":1,"id":id,"ok":false,"error":{"code":code}})
-            }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    v: u64,
+    id: String,
+    method: String,
+    #[serde(deserialize_with = "parameters")]
+    params: Value,
+}
+
+fn parameters<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Value, D::Error> {
+    struct Params;
+    impl<'de> serde::de::Visitor<'de> for Params {
+        type Value = Value;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("unique parameter names")
         }
-    } else {
-        json!({"v":1,"id":id,"ok":false,"error":{"code":"invalid"}})
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
+            let mut params = serde_json::Map::new();
+            while let Some((name, value)) = map.next_entry::<String, Value>()? {
+                if params.insert(name, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate parameter"));
+                }
+            }
+            Ok(Value::Object(params))
+        }
+    }
+    input.deserialize_map(Params)
+}
+
+fn failure(id: &str, code: &str) -> Value {
+    json!({"v":1,"id":id,"ok":false,"error":{"code":code}})
+}
+
+fn response(line: &[u8], state: &mut State) -> Option<Value> {
+    // Serde also accepts positional arrays for structs. The wire format requires an object.
+    if !line.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    let Ok(request) = serde_json::from_slice::<Request>(line) else {
+        // Recover only the correlation ID. Never execute a partially parsed request.
+        let envelope = serde_json::from_slice::<Value>(line).ok()?;
+        return Some(failure(envelope["id"].as_str()?, "invalid"));
     };
-    Some(reply)
+    let id = request.id.as_str();
+    if id.is_empty() || id.len() > ID_LIMIT {
+        return Some(failure(id, "invalid"));
+    }
+    if request.v != 1 {
+        return Some(failure(id, "unsupported_version"));
+    }
+    Some(match state.dispatch(&request.method, &request.params) {
+        Ok(result) => json!({"v":1,"id":id,"ok":true,"result":result}),
+        Err(error) => {
+            let code = match error {
+                StoreError::Locked => "locked",
+                StoreError::Invalid => "invalid",
+                StoreError::NotFound => "not_found",
+            };
+            failure(id, code)
+        }
+    })
 }

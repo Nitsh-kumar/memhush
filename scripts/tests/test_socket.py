@@ -19,8 +19,10 @@ class SocketBoundary(unittest.TestCase):
         self.binary = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug/memhush-daemon"
 
     def launch(self):
+        env = dict(os.environ, MEMHUSH_SOCKET=str(self.path))
+        env.pop("MEMHUSH_KEYCHAIN", None)
         process = subprocess.Popen(
-            [self.binary], env={**os.environ, "MEMHUSH_SOCKET": str(self.path)},
+            [self.binary], env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, umask=0o022,
         )
         self.addCleanup(self.stop, process)
@@ -218,4 +220,24 @@ class SocketBoundary(unittest.TestCase):
             client.connect(str(self.path))
             client.sendall(b"{")
             self.assertEqual(client.recv(1), b"")
+        self.healthy(process)
+
+    def test_duplicate_methods_are_invalid(self):
+        self.healthy(self.launch())
+        frame = b'{"v":1,"id":"dup","method":"bad","method":"memory.health","params":{}}\n'
+        self.assertEqual(json.loads(self.exchange_bytes(frame)), {
+            "v": 1, "id": "dup", "ok": False, "error": {"code": "invalid"}
+        })
+
+    def test_positional_arrays_are_not_requests(self):
+        self.healthy(self.launch())
+        self.assertEqual(self.exchange_bytes(b'[1,"id","memory.health",{}]\n'), b"")
+
+    def test_missing_keychain_keeps_daemon_locked(self):
+        process = self.launch()
+        self.healthy(process)
+        self.assertEqual(self.request(method="admin.init", params={"accept_key_loss": True}), {
+            "v": 1, "id": "denial", "ok": False, "error": {"code": "locked"}
+        })
+        self.assertFalse((self.root / "memory.db").exists())
         self.healthy(process)
