@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-./scripts/cargo build --quiet --locked -p pm-daemon
+./scripts/cargo build --quiet --locked -p pm-daemon -p pm-cli
 dir=$(mktemp -d /tmp/memhush.XXXXXXXX)
 dir=$(cd "$dir" && pwd -P)
 export MEMHUSH_SOCKET="$dir/test.sock"
@@ -30,3 +30,6 @@ with socket.socket(socket.AF_UNIX) as client:
         raise SystemExit(f"unexpected health response {reply}")
     print("Locked daemon health passed")
 PY
+cli="${CARGO_TARGET_DIR:-target}/debug/memhush"
+test "$("$cli" status)" = "locked"
+test "$("$cli" doctor)" = "Private socket verified. Protocol v1. Store is locked."

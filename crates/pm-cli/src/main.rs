@@ -1,13 +1,115 @@
-//! Local CLI: the only trusted administrative surface. M1: status/doctor
-//! stubs; init/unlock/register/grant land with the SEC-01 spike.
+//! Local administrative client. No direct access to the store or Keychain.
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::{fs::FileTypeExt, net::UnixStream};
+use std::path::PathBuf;
+use std::time::Duration;
+
+const LIMIT: usize = 64 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct Success<T> {
+    v: u64,
+    id: String,
+    ok: bool,
+    #[serde(deserialize_with = "object")]
+    result: T,
+}
+
+// Serde structs also accept positional arrays by default. Require a named map.
+fn object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(input: D) -> Result<T, D::Error> {
+    struct Object<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a result object")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    input.deserialize_map(Object(std::marker::PhantomData))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Health {
+    v: u64,
+    locked: bool,
+}
+
+fn connect() -> io::Result<UnixStream> {
+    let path = PathBuf::from(std::env::var_os("MEMHUSH_SOCKET").ok_or(io::ErrorKind::NotFound)?);
+    pm_core::validate_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let meta = path.symlink_metadata()?;
+    if !meta.file_type().is_socket() || !pm_core::owner_only(&meta, 0o600) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let stream = UnixStream::connect(path)?;
+    let timeout = Some(Duration::from_secs(5));
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
+    Ok(stream)
+}
+
+fn request<T: serde::de::DeserializeOwned>(method: &str, params: &Value) -> io::Result<T> {
+    let id = pm_core::Id::new().to_string();
+    let frame = format!(
+        "{}\n",
+        json!({"v":1,"method":method,"params":params,"id":id})
+    );
+    if frame.len() > LIMIT {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut stream = connect()?;
+    stream.write_all(frame.as_bytes())?;
+    let mut line = Vec::new();
+    BufReader::new(stream)
+        .take(LIMIT as u64)
+        .read_until(b'\n', &mut line)?;
+    if line.last() != Some(&b'\n') || !line.trim_ascii_start().starts_with(b"{") {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let reply: Success<T> = serde_json::from_slice(&line)?;
+    if reply.v != 1 || reply.id != id || !reply.ok {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(reply.result)
+}
+
+fn health(doctor: bool) -> io::Result<()> {
+    let state: Health = request("memory.health", &json!({}))?;
+    if state.v != 1 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let label = if state.locked { "locked" } else { "unlocked" };
+    if doctor {
+        println!("Private socket verified. Protocol v1. Store is {label}.");
+    } else {
+        println!("{label}");
+    }
+    Ok(())
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("status") => println!("memhush: M1 skeleton (no store yet)"),
-        Some("doctor") => println!("memhush: M1 skeleton (no checks yet)"),
+    let mut args = std::env::args_os().skip(1);
+    let command = args.next();
+    let result = match (
+        command.as_deref().and_then(std::ffi::OsStr::to_str),
+        args.next(),
+    ) {
+        (Some("status"), None) => health(false),
+        (Some("doctor"), None) => health(true),
         _ => {
             eprintln!("usage: memhush <status|doctor>");
             std::process::exit(2);
         }
+    };
+    if result.is_err() {
+        eprintln!("Request unconfirmed. Check daemon availability and private socket settings.");
+        std::process::exit(1);
     }
 }

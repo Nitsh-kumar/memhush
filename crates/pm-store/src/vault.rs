@@ -1,4 +1,4 @@
-use crate::{DatabaseKey, KeyProvider, StoreError, private::private, validate_directory};
+use crate::{DatabaseKey, KeyProvider, StoreError, validate_directory};
 use pm_core::{Id, Project, ProjectRoots};
 use rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -27,7 +27,7 @@ fn validate(dir: &Path, creating: bool) -> Result<(), StoreError> {
                 if !creating
                     && meta.is_file()
                     && meta.nlink() == 1
-                    && private(&meta, 0o600)
+                    && pm_core::owner_only(&meta, 0o600)
                     && (!suffix.is_empty() || meta.len() > 0) => {}
             Err(e)
                 if e.kind() == std::io::ErrorKind::NotFound && (creating || !suffix.is_empty()) => {

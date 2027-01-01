@@ -3,7 +3,8 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-pub(crate) fn private(meta: &fs::Metadata, mode: u32) -> bool {
+#[must_use]
+pub fn private(meta: &fs::Metadata, mode: u32) -> bool {
     meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o7777 == mode
 }
 

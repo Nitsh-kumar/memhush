@@ -1,6 +1,8 @@
 //! Pure domain types for Memhush. IDs use OS randomness.
 //! See docs/protocol.md for the daemon contract these types serve.
 
+mod private;
+pub use private::{private as owner_only, validate_directory};
 mod scope;
 pub use scope::ProjectRoots;
 

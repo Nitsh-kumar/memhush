@@ -9,3 +9,4 @@ workspace = true
 
 [dependencies]
 uuid = { version = "1", features = ["v4"] }
+rustix = { version = "1", features = ["process"] }

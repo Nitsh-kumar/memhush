@@ -241,3 +241,51 @@ class SocketBoundary(unittest.TestCase):
         })
         self.assertFalse((self.root / "memory.db").exists())
         self.healthy(process)
+
+
+class CliHealth(unittest.TestCase):
+    def test_rejects_unsafe_socket_and_malformed_responses(self):
+        cli = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug/memhush"
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as server:
+            path = Path(directory).resolve() / "synthetic-marker.sock"
+            server.bind(str(path))
+            server.listen()
+            server.settimeout(3)
+            env = dict(os.environ, MEMHUSH_SOCKET=str(path))
+            path.chmod(0o666)
+            denied = subprocess.run([cli, "doctor"], env=env, capture_output=True, timeout=3)
+            self.assertEqual(denied.returncode, 1)
+            path.chmod(0o600)
+            for case in ["wrong-id", "oversize", "extra", "array", "wrong-version", "duplicate"]:
+                with self.subTest(case=case), subprocess.Popen(
+                    [cli, "doctor"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+                ) as client:
+                    with server.accept()[0] as connection:
+                        connection.settimeout(3)
+                        with connection.makefile() as reader:
+                            request = json.loads(reader.readline())
+                        self.assertEqual(request["method"], "memory.health")
+                        reply = dict(v=1, id=request["id"], ok=True, result=dict(v=1, locked=True))
+                        if case == "wrong-id":
+                            reply["id"] = "synthetic-marker"
+                        if case == "extra":
+                            reply["result"]["private"] = "synthetic-marker"
+                        if case == "array":
+                            reply["result"] = [1, True]
+                        if case == "wrong-version":
+                            reply["v"] = 2
+                        line = json.dumps(reply)
+                        if case == "duplicate":
+                            line = line.replace('"locked": true', '"locked": false, "locked": true')
+                        if case == "oversize":
+                            line = line.ljust(65536)
+                        connection.sendall(line.encode())
+                        try:
+                            connection.sendall(b"\n")
+                        except BrokenPipeError:
+                            # A full frame without a newline already requires disconnect.
+                            self.assertEqual(case, "oversize")
+                    out, err = client.communicate(timeout=3)
+                    self.assertEqual(client.returncode, 1)
+                    self.assertEqual(out, b"")
+                    self.assertNotIn(b"synthetic-marker", err)
