@@ -809,3 +809,131 @@ fn receipt_failure_rolls_back_and_invalid_tickets_never_write() {
     assert_eq!(receipt.fact_id, retry.fact_id);
     assert_eq!(receipt.revision_id, retry.revision_id);
 }
+
+fn open_lifecycle_fixture(path: &std::path::Path, keys: &Keys) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+    db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+        .unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY")
+        .unwrap();
+    db
+}
+
+#[test]
+fn forgotten_fact_fixture_denies_an_old_receipt_before_and_after_cleanup() {
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let text = "synthetic forgotten fact";
+    let fact = vault.save_local(&project, &ticket, text).unwrap().fact_id;
+    vault.lock().unwrap();
+
+    // M1 models forget with a disposable transaction. Replay below uses the
+    // same Vault entry point as the daemon.
+    let mut db = open_lifecycle_fixture(&path, &keys);
+    let tx = db.transaction().unwrap();
+    assert_eq!(
+        tx.execute(
+            "DELETE FROM facts WHERE project_id=?1 AND id=?2",
+            [project.id.as_bytes(), fact.as_bytes()]
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        tx.execute(
+            "UPDATE tickets SET state='invalidated',fingerprint=NULL,fact_id=NULL,revision_id=NULL
+             WHERE project_id=?1 AND fact_id=?2",
+            [project.id.as_bytes(), fact.as_bytes()],
+        )
+        .unwrap(),
+        1
+    );
+    tx.commit().unwrap();
+    db.close().unwrap();
+
+    for pruned in [false, true] {
+        if pruned {
+            let db = open_lifecycle_fixture(&path, &keys);
+            assert_eq!(
+                db.execute("DELETE FROM tickets WHERE id=?1", [ticket.id.as_bytes()])
+                    .unwrap(),
+                1
+            );
+            db.close().unwrap();
+        }
+        let mut vault = Vault::unlock(&path, &keys).unwrap();
+        assert!(matches!(
+            vault.save_local(&project, &ticket, text),
+            Err(StoreError::ExpiredMutation)
+        ));
+        assert!(matches!(
+            vault.next_revision(&project, fact, 0),
+            Err(StoreError::NotFound)
+        ));
+        assert_eq!(vault.fact_count(&project).unwrap(), 0);
+        vault.lock().unwrap();
+    }
+}
+
+#[test]
+fn purged_generation_fixture_denies_old_and_substituted_ticket_generations() {
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let pending = vault.begin_local_save(&project).unwrap();
+    let text = "synthetic purged fact";
+    let fact = vault.save_local(&project, &ticket, text).unwrap().fact_id;
+    vault.lock().unwrap();
+
+    let mut db = open_lifecycle_fixture(&path, &keys);
+    let tx = db.transaction().unwrap();
+    for (statement, affected) in [
+        ("DELETE FROM facts WHERE project_id=?1", 1),
+        ("DELETE FROM tickets WHERE project_id=?1", 2),
+        ("UPDATE projects SET generation=generation+1 WHERE id=?1", 1),
+    ] {
+        assert_eq!(
+            tx.execute(statement, [project.id.as_bytes()]).unwrap(),
+            affected
+        );
+    }
+    tx.commit().unwrap();
+    db.close().unwrap();
+
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let current = vault.resolve(root.path()).unwrap();
+    assert_eq!(current.id, project.id);
+    assert_eq!(current.generation, project.generation + 1);
+    for mut old in [ticket, pending] {
+        assert!(matches!(
+            vault.save_local(&project, &old, text),
+            Err(StoreError::StaleGeneration)
+        ));
+        assert!(matches!(
+            vault.save_local(&current, &old, text),
+            Err(StoreError::StaleGeneration)
+        ));
+        old.generation = current.generation;
+        assert!(matches!(
+            vault.save_local(&current, &old, text),
+            Err(StoreError::ExpiredMutation)
+        ));
+    }
+    assert_eq!(vault.fact_count(&current).unwrap(), 0);
+    assert!(matches!(
+        vault.next_revision(&current, fact, 0),
+        Err(StoreError::NotFound)
+    ));
+    let fresh = vault.begin_local_save(&current).unwrap();
+    vault
+        .save_local(&current, &fresh, "synthetic fresh fact")
+        .unwrap();
+    assert_eq!(vault.fact_count(&current).unwrap(), 1);
+}

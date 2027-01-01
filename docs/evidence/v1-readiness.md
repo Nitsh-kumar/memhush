@@ -37,7 +37,7 @@ The ten negative rows repeat the same pasta question with different numbers. The
 ## Local verification record
 
 Base `64e416819d8510eef0305ae18e86439d5fa271549cb7ad879715b0941f07b3b7`.
-Combined code revision `f57447a4bcc623af3043b8ae7c7e44e53010d3afcc7119975adf47a72ae07cdc` on integration/m1-readiness. Local macOS arm64 and Python 3.14.11. GitHub status and protected main remain unchanged.
+Combined code revision `8411a88f9b2f3bc0da7842371d7b69877a694606ce21227c819b932c2f27bc22` on integration/m1-readiness. Local macOS arm64 and Python 3.14.11.
 
 | Ticket and tested revisions | Reproduction and outcome |
 | --- | --- |
@@ -67,6 +67,7 @@ Combined code revision `f57447a4bcc623af3043b8ae7c7e44e53010d3afcc7119975adf47a7
 | #3 and #4 at 589c243 and f57447a | Both reviewers ran ./scripts/cargo test --locked -p pm-daemon --bin memhush-daemon lock_. The tests reproduce overflow, malformed lock denial at capacity, priority lock, undelivered history suppression, database closure, cancellation of a queued save and rollback of an active save before commit. Review caught a dropped ticket receipt and a save that could commit after lock reservation. The final revision preserves committed receipts and serializes project commits with lock. Clippy initially flagged the length of the race test. |
 | Combined f57447a | make verify passed on macOS with 46 Python and 49 Rust tests, zero ignored Rust tests, locked health, CLI smoke, formatting, Clippy, doc tests, planning and frozen input validation. |
 | #4 at 32a4a63 | Both reviewers ran ./scripts/cargo test --locked -p pm-store --lib killed_migration_rolls_back_and_can_retry. Killing a disposable child before commit left the previous schema readable and preserved the original fact and receipt through upgrade retry. An injected stop after commit failed the rollback assertion. Combined make verify passed with 46 Python and 50 Rust tests, zero ignored. |
+| Combined 8411a88 | The migration test also confirmed that the next save uses sequence 2 and a separate keyed connection reads schema version 6 after close. Both reviewers reproduced it. make verify passed with 46 Python and 50 Rust tests, zero ignored. |
 
 ### Limits and decisions
 
