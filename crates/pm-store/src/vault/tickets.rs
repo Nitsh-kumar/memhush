@@ -141,9 +141,13 @@ impl Vault {
             [project.id.as_bytes(), fact_id.as_bytes()],
         )
         .map_err(|_| StoreError::Locked)?;
-        tx.execute("INSERT INTO revisions(project_id,fact_id,id,sequence,text,source,effective_at,recorded_at)
-            SELECT ?1,?2,?3,coalesce(max(sequence),0)+1,?4,'local',?5,?5 FROM revisions WHERE project_id=?1",
-            params![project.id.as_bytes(),fact_id.as_bytes(),revision_id.as_bytes(),text,now]).map_err(|_|StoreError::Locked)?;
+        let sequence = super::next_sequence(&tx, project.id)?;
+        tx.execute(
+            "INSERT INTO revisions(project_id,fact_id,id,sequence,text,source,effective_at,recorded_at)
+             VALUES(?1,?2,?3,?4,?5,'local',?6,?6)",
+            params![project.id.as_bytes(),fact_id.as_bytes(),revision_id.as_bytes(),sequence,text,now],
+        )
+        .map_err(|_| StoreError::Locked)?;
         let changed = tx
             .execute(
                 "UPDATE tickets SET state='committed',fingerprint=?1,fact_id=?2,revision_id=?3

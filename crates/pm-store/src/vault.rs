@@ -11,7 +11,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 const DATABASE: &str = "memory.db";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const FACTS: &str = "CREATE TABLE facts (
     project_id BLOB NOT NULL REFERENCES projects(id),
     id BLOB NOT NULL CHECK(length(id) = 16),
@@ -39,6 +39,10 @@ const PROJECTS: &str = "CREATE TABLE projects (
     id BLOB PRIMARY KEY NOT NULL CHECK(length(id) = 16),
     root TEXT NOT NULL UNIQUE,
     generation INTEGER NOT NULL CHECK(generation > 0)
+) STRICT";
+const PROJECT_SEQUENCES: &str = "CREATE TABLE project_sequences (
+    project_id BLOB PRIMARY KEY NOT NULL REFERENCES projects(id),
+    last_sequence INTEGER NOT NULL CHECK(last_sequence > 0)
 ) STRICT";
 const APP_ID: u32 = 0x4d48_5553;
 
@@ -110,6 +114,7 @@ fn schema(db: &Connection, version: u32) -> Result<(), StoreError> {
         ("revision_history", HISTORY_INDEX, 3),
         ("tickets", tickets::TICKETS, 4),
         ("ticket_limit", tickets::PENDING, 5),
+        ("project_sequences", PROJECT_SEQUENCES, 6),
     ] {
         if version < introduced {
             db.execute_batch(ddl).map_err(|_| StoreError::Locked)?;
@@ -125,7 +130,25 @@ fn schema(db: &Connection, version: u32) -> Result<(), StoreError> {
             return Err(StoreError::Locked);
         }
     }
+    if version < 6 {
+        db.execute_batch(
+            "INSERT INTO project_sequences(project_id,last_sequence)
+             SELECT project_id,max(sequence) FROM revisions GROUP BY project_id",
+        )
+        .map_err(|_| StoreError::Locked)?;
+    }
     Ok(())
+}
+
+fn next_sequence(db: &Connection, project: Id) -> Result<i64, StoreError> {
+    db.query_one(
+        "INSERT INTO project_sequences(project_id,last_sequence) VALUES(?1,1)
+         ON CONFLICT(project_id) DO UPDATE SET last_sequence=last_sequence+1
+         RETURNING last_sequence",
+        [project.as_bytes()],
+        |row| row.get(0),
+    )
+    .map_err(|_| StoreError::Locked)
 }
 
 impl Vault {

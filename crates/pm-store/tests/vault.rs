@@ -59,7 +59,7 @@ fn consent_then_explicit_unlock_never_reinitializes() {
         "failed access altered the database"
     );
     let vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 5);
+    assert_eq!(vault.schema_version(), 6);
     vault.lock().unwrap();
 }
 
@@ -186,7 +186,7 @@ fn v1_upgrade_survives_reopen_and_does_not_repeat() {
     let (_dir, path, keys) = fixture();
     legacy_database(&path, &keys, 1);
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 5);
+    assert_eq!(vault.schema_version(), 6);
     let root = tempfile::tempdir().unwrap();
     let project = vault.register(root.path(), true).unwrap();
     vault.lock().unwrap();
@@ -517,7 +517,7 @@ fn v3_upgrade_preserves_scoped_history_and_rejects_stale_ticket_requests() {
     let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
     db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
         .unwrap();
-    db.execute_batch("DROP TABLE tickets; PRAGMA user_version=3;")
+    db.execute_batch("DROP TABLE tickets; DROP TABLE project_sequences; PRAGMA user_version=3;")
         .unwrap();
     let fact = pm_core::Id::new();
     let revision = pm_core::Id::new();
@@ -531,7 +531,7 @@ fn v3_upgrade_preserves_scoped_history_and_rejects_stale_ticket_requests() {
         [project.id.as_bytes(),fact.as_bytes(),revision.as_bytes()]).unwrap();
     db.close().unwrap();
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 5);
+    assert_eq!(vault.schema_version(), 6);
     let mut stale = project.clone();
     stale.generation += 1;
     assert!(matches!(
@@ -540,12 +540,131 @@ fn v3_upgrade_preserves_scoped_history_and_rejects_stale_ticket_requests() {
     ));
     let ticket = vault.begin_local_save(&project).unwrap();
     assert_eq!(ticket.generation, project.generation);
+    let saved = vault
+        .save_local(&project, &ticket, "synthetic after upgrade")
+        .unwrap();
+    assert_eq!(
+        vault
+            .next_revision(&project, saved.fact_id, 0)
+            .unwrap()
+            .unwrap()
+            .sequence,
+        2
+    );
     vault.lock().unwrap();
     let vault = Vault::unlock(&path, &keys).unwrap();
     assert_eq!(vault.resolve(project_dir.path()).unwrap(), project);
     assert_eq!(
         vault.next_revision(&project, fact, 0).unwrap().unwrap().id,
         revision
+    );
+}
+
+#[test]
+fn save_sequences_survive_deletion_and_restart() {
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let first = vault
+        .save_local(&project, &ticket, "synthetic first")
+        .unwrap();
+    let first_sequence = vault
+        .next_revision(&project, first.fact_id, 0)
+        .unwrap()
+        .unwrap()
+        .sequence;
+    vault.lock().unwrap();
+
+    // Use an encrypted fixture to simulate erasing the most recent fact before
+    // the public forget operation is implemented.
+    let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+    db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+        .unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+    assert_eq!(
+        db.execute(
+            "DELETE FROM facts WHERE project_id=?1 AND id=?2",
+            [project.id.as_bytes(), first.fact_id.as_bytes()],
+        )
+        .unwrap(),
+        1
+    );
+    db.close().unwrap();
+
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(vault.fact_count(&project).unwrap(), 0);
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let second = vault
+        .save_local(&project, &ticket, "synthetic second")
+        .unwrap();
+    let second_sequence = vault
+        .next_revision(&project, second.fact_id, 0)
+        .unwrap()
+        .unwrap()
+        .sequence;
+    assert_eq!(second_sequence, first_sequence + 1);
+    let other_root = tempfile::tempdir().unwrap();
+    let other = vault.register(other_root.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&other).unwrap();
+    let isolated = vault
+        .save_local(&other, &ticket, "synthetic isolated")
+        .unwrap();
+    assert_eq!(
+        vault
+            .next_revision(&other, isolated.fact_id, 0)
+            .unwrap()
+            .unwrap()
+            .sequence,
+        1
+    );
+}
+
+#[test]
+fn v5_upgrade_seeds_the_sequence_and_preserves_the_receipt() {
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let original = vault
+        .save_local(&project, &ticket, "synthetic receipt")
+        .unwrap();
+    vault.lock().unwrap();
+
+    let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+    db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+        .unwrap();
+    db.execute_batch("DROP TABLE project_sequences; PRAGMA user_version=5;")
+        .unwrap();
+    db.close().unwrap();
+
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(vault.schema_version(), 6);
+    let replay = vault
+        .save_local(&project, &ticket, "synthetic receipt")
+        .unwrap();
+    assert_eq!(replay.fact_id, original.fact_id);
+    assert_eq!(replay.revision_id, original.revision_id);
+    assert_eq!(vault.fact_count(&project).unwrap(), 1);
+    assert!(matches!(
+        vault.save_local(&project, &ticket, "synthetic conflict"),
+        Err(StoreError::Conflict)
+    ));
+    let next_ticket = vault.begin_local_save(&project).unwrap();
+    let next = vault
+        .save_local(&project, &next_ticket, "synthetic successor")
+        .unwrap();
+    assert_eq!(
+        vault
+            .next_revision(&project, next.fact_id, 0)
+            .unwrap()
+            .unwrap()
+            .sequence,
+        2
     );
 }
 
@@ -572,7 +691,7 @@ fn pending_index_upgrade_preserves_tickets_and_reclaims_only_expired_capacity() 
         db
     };
     let db = open();
-    db.execute_batch("DROP INDEX ticket_limit; CREATE INDEX ticket_limit ON tickets(principal,state,deadline); PRAGMA user_version=4").unwrap();
+    db.execute_batch("DROP TABLE project_sequences; DROP INDEX ticket_limit; CREATE INDEX ticket_limit ON tickets(principal,state,deadline); PRAGMA user_version=4").unwrap();
     db.execute(
         "UPDATE tickets SET deadline='2000-01-01T00:00:00.000000Z' WHERE id=?1",
         [expired.id.as_bytes()],
