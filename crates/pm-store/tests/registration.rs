@@ -1,5 +1,5 @@
 //! SCOPE-01 public registration and resolution cases.
-use pm_store::ProjectRegistry;
+use pm_store::{ProjectRegistry, StoreError};
 use std::os::unix::fs::symlink;
 
 #[test]
@@ -57,5 +57,8 @@ fn same_named_registered_roots_get_independent_v4_uuids() {
 fn relative_paths_cannot_select_the_daemons_working_directory() {
     let mut registry = ProjectRegistry::default();
     assert!(registry.register(std::path::Path::new("."), true).is_err());
-    assert!(registry.resolve(std::path::Path::new(".")).is_err());
+    assert!(matches!(
+        registry.resolve(std::path::Path::new(".")),
+        Err(StoreError::Invalid)
+    ));
 }
