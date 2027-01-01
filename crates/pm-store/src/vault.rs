@@ -11,7 +11,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 const DATABASE: &str = "memory.db";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const FACTS: &str = "CREATE TABLE facts (
     project_id BLOB NOT NULL REFERENCES projects(id),
     id BLOB NOT NULL CHECK(length(id) = 16),
@@ -100,12 +100,16 @@ fn configure(db: &Connection) -> Result<(), StoreError> {
 // Only accept the DDL emitted
 // by the supported migration, including composite keys and predecessor links.
 fn schema(db: &Connection, version: u32) -> Result<(), StoreError> {
+    if version == 4 {
+        db.execute_batch("DROP INDEX ticket_limit")
+            .map_err(|_| StoreError::Locked)?;
+    }
     for (name, ddl, introduced) in [
         ("facts", FACTS, 3),
         ("revisions", REVISIONS, 3),
         ("revision_history", HISTORY_INDEX, 3),
         ("tickets", tickets::TICKETS, 4),
-        ("ticket_limit", tickets::PENDING, 4),
+        ("ticket_limit", tickets::PENDING, 5),
     ] {
         if version < introduced {
             db.execute_batch(ddl).map_err(|_| StoreError::Locked)?;

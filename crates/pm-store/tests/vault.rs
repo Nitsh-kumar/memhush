@@ -59,7 +59,7 @@ fn consent_then_explicit_unlock_never_reinitializes() {
         "failed access altered the database"
     );
     let vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 4);
+    assert_eq!(vault.schema_version(), 5);
     vault.lock().unwrap();
 }
 
@@ -186,7 +186,7 @@ fn v1_upgrade_survives_reopen_and_does_not_repeat() {
     let (_dir, path, keys) = fixture();
     legacy_database(&path, &keys, 1);
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 4);
+    assert_eq!(vault.schema_version(), 5);
     let root = tempfile::tempdir().unwrap();
     let project = vault.register(root.path(), true).unwrap();
     vault.lock().unwrap();
@@ -531,7 +531,7 @@ fn v3_upgrade_preserves_scoped_history_and_rejects_stale_ticket_requests() {
         [project.id.as_bytes(),fact.as_bytes(),revision.as_bytes()]).unwrap();
     db.close().unwrap();
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 4);
+    assert_eq!(vault.schema_version(), 5);
     let mut stale = project.clone();
     stale.generation += 1;
     assert!(matches!(
@@ -546,5 +546,63 @@ fn v3_upgrade_preserves_scoped_history_and_rejects_stale_ticket_requests() {
     assert_eq!(
         vault.next_revision(&project, fact, 0).unwrap().unwrap().id,
         revision
+    );
+}
+
+#[test]
+fn pending_index_upgrade_preserves_tickets_and_reclaims_only_expired_capacity() {
+    let (_dir, path, keys) = fixture();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let expired = vault.begin_local_save(&project).unwrap();
+    for _ in 1..32 {
+        vault.begin_local_save(&project).unwrap();
+    }
+    assert!(matches!(
+        vault.begin_local_save(&project),
+        Err(StoreError::Busy)
+    ));
+    vault.lock().unwrap();
+    let open = || {
+        let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+        db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+            .unwrap();
+        db
+    };
+    let db = open();
+    db.execute_batch("DROP INDEX ticket_limit; CREATE INDEX ticket_limit ON tickets(principal,state,deadline); PRAGMA user_version=4").unwrap();
+    db.execute(
+        "UPDATE tickets SET deadline='2000-01-01T00:00:00.000000Z' WHERE id=?1",
+        [expired.id.as_bytes()],
+    )
+    .unwrap();
+    db.close().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    vault.begin_local_save(&project).unwrap();
+    assert!(matches!(
+        vault.begin_local_save(&project),
+        Err(StoreError::Busy)
+    ));
+    vault.lock().unwrap();
+    let db = open();
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM tickets WHERE id=?1",
+            [expired.id.as_bytes()],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM pragma_index_info('ticket_limit') WHERE name='project_id'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
     );
 }

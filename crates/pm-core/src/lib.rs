@@ -1,6 +1,10 @@
 //! Pure domain types for Memhush. IDs use OS randomness.
 //! See docs/protocol.md for the daemon contract these types serve.
 
+/// Maximum outstanding writes per principal across all registered projects.
+pub const MAX_PENDING_TICKETS: i64 = 32;
+/// Duration of the retry window for one logical operation.
+pub const TICKET_LIFETIME_HOURS: i64 = 24;
 mod private;
 pub use private::{private as owner_only, validate_directory};
 mod scope;

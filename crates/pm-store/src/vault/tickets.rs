@@ -14,7 +14,8 @@ pub(super) const TICKETS: &str = "CREATE TABLE tickets (
     fact_id BLOB,
     revision_id BLOB
 ) STRICT";
-pub(super) const PENDING: &str = "CREATE INDEX ticket_limit ON tickets(principal,state,deadline)";
+pub(super) const PENDING: &str =
+    "CREATE INDEX ticket_limit ON tickets(principal,state,deadline,project_id)";
 
 pub struct Ticket {
     pub id: Id,
@@ -38,7 +39,7 @@ impl Vault {
         let now = OffsetDateTime::now_utc();
         let generation = i64::try_from(project.generation).map_err(|_| StoreError::Invalid)?;
         let id = Id::new();
-        let expires_at = utc(now + Duration::DAY)?;
+        let expires_at = utc(now + Duration::hours(pm_core::TICKET_LIFETIME_HOURS))?;
         tx.execute("DELETE FROM tickets WHERE deadline <= ?1", [utc(now)?])
             .map_err(|_| StoreError::Locked)?;
         let pending: i64 = tx
@@ -48,7 +49,7 @@ impl Vault {
                 |row| row.get(0),
             )
             .map_err(|_| StoreError::Locked)?;
-        if pending >= 32 {
+        if pending >= pm_core::MAX_PENDING_TICKETS {
             return Err(StoreError::Busy);
         }
         let inserted = tx
