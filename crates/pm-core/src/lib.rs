@@ -1,33 +1,17 @@
-//! Pure domain types for Memhush. No I/O, no dependencies.
+//! Pure domain types for Memhush. IDs use OS randomness.
 //! See docs/protocol.md for the daemon contract these types serve.
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Synthetic fixture ID. Replace with OS-generated UUIDs before persistent storage.
+/// Opaque UUID for projects, facts and revisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Id([u8; 16]);
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
 impl Id {
+    #[must_use]
     pub fn new() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or_default());
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let mut state =
-            nanos ^ (n.wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ u64::from(std::process::id());
-        let mut bytes = [0u8; 16];
-        for chunk in bytes.chunks_mut(8) {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            chunk.copy_from_slice(&state.to_le_bytes()[..chunk.len()]);
-        }
-        Self(bytes)
+        Self(uuid::Uuid::new_v4().into_bytes())
     }
 
     #[must_use]
@@ -43,13 +27,7 @@ impl Id {
 
 impl fmt::Display for Id {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, byte) in self.0.iter().enumerate() {
-            if matches!(i, 4 | 6 | 8 | 10) {
-                f.write_str("-")?;
-            }
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
+        fmt::Display::fmt(&uuid::Uuid::from_bytes(self.0), f)
     }
 }
 

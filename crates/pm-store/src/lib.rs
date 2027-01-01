@@ -2,6 +2,9 @@
 //! Until the spike lands, only an in-memory test store exists. No plaintext
 //! fallback is permitted anywhere in this crate.
 
+mod registry;
+pub use registry::ProjectRegistry;
+
 use pm_core::Revision;
 use std::collections::HashMap;
 use std::sync::Mutex;
