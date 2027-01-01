@@ -59,7 +59,7 @@ fn consent_then_explicit_unlock_never_reinitializes() {
         "failed access altered the database"
     );
     let vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 2);
+    assert_eq!(vault.schema_version(), 3);
     vault.lock().unwrap();
 }
 
@@ -186,7 +186,7 @@ fn v1_upgrade_survives_reopen_and_does_not_repeat() {
     let (_dir, path, keys) = fixture();
     legacy_database(&path, &keys, 1);
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 2);
+    assert_eq!(vault.schema_version(), 3);
     let root = tempfile::tempdir().unwrap();
     let project = vault.register(root.path(), true).unwrap();
     vault.lock().unwrap();
@@ -303,4 +303,166 @@ fn mismatched_preview_never_inserts_the_redirected_project() {
         vault.resolve(other.path()),
         Err(StoreError::NotFound)
     ));
+}
+
+#[test]
+fn encrypted_scope_fixture_rejects_cross_project_revision_links() {
+    let (_dir, path, keys) = fixture();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let a = projects.path().join("a/app");
+    let b = projects.path().join("b/app");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    let first = vault.register(&a, true).unwrap();
+    let second = vault.register(&b, true).unwrap();
+    vault.lock().unwrap();
+    let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+    db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+        .unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+    let fact = pm_core::Id::new();
+    db.execute(
+        "INSERT INTO facts(project_id,id) VALUES(?1,?2)",
+        [first.id.as_bytes(), fact.as_bytes()],
+    )
+    .unwrap();
+    let revision = pm_core::Id::new();
+    let insert = |project: pm_core::Id| {
+        db.execute(
+        "INSERT INTO revisions(project_id,fact_id,id,sequence,text,source,effective_at,recorded_at)
+        VALUES(?1,?2,?3,1,'synthetic-private-decision','local','2027-01-01T00:00:00.000000Z','2027-01-01T00:00:00.000000Z')",
+        [project.as_bytes(),fact.as_bytes(),revision.as_bytes()])
+    };
+    assert_eq!(
+        insert(second.id).unwrap_err().sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    );
+    assert_eq!(insert(first.id).unwrap(), 1);
+    db.close().unwrap();
+    let vault = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(vault.resolve(&a).unwrap(), first);
+    assert_eq!(vault.resolve(&b).unwrap(), second);
+    assert_eq!(vault.fact_count(&first).unwrap(), 1);
+    assert_eq!(vault.fact_count(&second).unwrap(), 0);
+    let entry = vault.next_revision(&first, fact, 0).unwrap().unwrap();
+    assert_eq!(entry.id, revision);
+    assert_eq!(entry.text, "synthetic-private-decision");
+    assert!(
+        vault
+            .next_revision(&first, fact, entry.sequence)
+            .unwrap()
+            .is_none()
+    );
+    for guessed in [fact, pm_core::Id::new()] {
+        assert!(matches!(
+            vault.next_revision(&second, guessed, 0),
+            Err(StoreError::NotFound)
+        ));
+    }
+    let mut stale = first.clone();
+    stale.generation += 1;
+    assert!(matches!(
+        vault.fact_count(&stale),
+        Err(StoreError::NotFound)
+    ));
+    assert!(matches!(
+        vault.next_revision(&stale, fact, 0),
+        Err(StoreError::NotFound)
+    ));
+}
+
+#[test]
+fn history_sequences_are_independent_across_projects() {
+    let (_dir, path, keys) = fixture();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let projects = [
+        vault.register(a.path(), true).unwrap(),
+        vault.register(b.path(), true).unwrap(),
+    ];
+    vault.lock().unwrap();
+    let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+    db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+        .unwrap();
+    let fact = pm_core::Id::new();
+    let mut ids = Vec::new();
+    for project in &projects {
+        let id = pm_core::Id::new();
+        ids.push(id);
+        db.execute(
+            "INSERT INTO facts(project_id,id) VALUES(?1,?2)",
+            [project.id.as_bytes(), fact.as_bytes()],
+        )
+        .unwrap();
+        db.execute("INSERT INTO revisions(project_id,fact_id,id,sequence,text,source,effective_at,recorded_at)
+        VALUES(?1,?2,?3,1,'synthetic','local','2027-01-01T00:00:00.000000Z','2027-01-01T00:00:00.000000Z')",
+        [project.id.as_bytes(),fact.as_bytes(),id.as_bytes()]).unwrap();
+    }
+    db.close().unwrap();
+    let vault = Vault::unlock(&path, &keys).unwrap();
+    for (project, id) in projects.iter().zip(ids) {
+        assert_eq!(vault.fact_count(project).unwrap(), 1);
+        let entry = vault.next_revision(project, fact, 0).unwrap().unwrap();
+        assert_eq!(entry.id, id);
+        assert_eq!(entry.sequence, 1);
+    }
+}
+
+#[test]
+fn interrupted_schema_creation_rolls_back_before_retry() {
+    let (_dir, path, keys) = fixture();
+    legacy_database(&path, &keys, 2);
+    let root = tempfile::tempdir().unwrap();
+    let project = pm_core::Id::new();
+    let open = || {
+        let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+        db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+            .unwrap();
+        db
+    };
+    let db = open();
+    db.execute_batch(
+        "CREATE TABLE projects(id BLOB PRIMARY KEY, root TEXT UNIQUE, generation INTEGER);
+        CREATE TABLE revisions(synthetic_collision TEXT)",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO projects VALUES (?1,?2,7)",
+        rusqlite::params![
+            project.as_bytes(),
+            root.path().canonicalize().unwrap().to_str().unwrap()
+        ],
+    )
+    .unwrap();
+    db.close().unwrap();
+    assert!(matches!(
+        Vault::unlock(&path, &keys),
+        Err(StoreError::Locked)
+    ));
+    let db = open();
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='facts'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    db.execute_batch("DROP TABLE revisions").unwrap();
+    db.close().unwrap();
+    let vault = Vault::unlock(&path, &keys).unwrap();
+    let restored = vault.resolve(root.path()).unwrap();
+    assert_eq!(restored.id, project);
+    assert_eq!(restored.generation, 7);
+    assert_eq!(vault.fact_count(&restored).unwrap(), 0);
 }

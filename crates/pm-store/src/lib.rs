@@ -1,7 +1,7 @@
 //! Encrypted storage boundary. `MemoryStore` remains a synthetic fixture only.
 mod vault;
 pub use pm_core::validate_directory;
-pub use vault::Vault;
+pub use vault::{HistoryEntry, Vault};
 mod keys;
 #[cfg(target_os = "macos")]
 pub use keys::MacKeychain;

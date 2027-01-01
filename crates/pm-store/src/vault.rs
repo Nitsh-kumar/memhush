@@ -1,5 +1,7 @@
+mod reads;
 use crate::{DatabaseKey, KeyProvider, StoreError, validate_directory};
 use pm_core::{Id, Project, ProjectRoots};
+pub use reads::HistoryEntry;
 use rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::fs::OpenOptions;
@@ -7,7 +9,29 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 const DATABASE: &str = "memory.db";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+const FACTS: &str = "
+CREATE TABLE facts (
+    project_id BLOB NOT NULL REFERENCES projects(id),
+    id BLOB NOT NULL CHECK(length(id) = 16),
+    PRIMARY KEY(project_id, id)
+) STRICT;
+CREATE TABLE revisions (
+    sequence INTEGER NOT NULL CHECK(sequence > 0),
+    project_id BLOB NOT NULL,
+    fact_id BLOB NOT NULL,
+    id BLOB NOT NULL CHECK(length(id) = 16),
+    prior_revision_id BLOB,
+    text TEXT NOT NULL CHECK(length(CAST(text AS BLOB)) BETWEEN 1 AND 8192),
+    source TEXT NOT NULL,
+    effective_at TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, sequence),
+    UNIQUE(project_id, fact_id, id),
+    FOREIGN KEY(project_id, fact_id) REFERENCES facts(project_id, id) ON DELETE CASCADE,
+    FOREIGN KEY(project_id, fact_id, prior_revision_id) REFERENCES revisions(project_id, fact_id, id)
+) STRICT;
+CREATE INDEX revision_history ON revisions(project_id, fact_id, sequence)";
 const PROJECTS: &str = "CREATE TABLE projects (
     id BLOB PRIMARY KEY NOT NULL CHECK(length(id) = 16),
     root TEXT NOT NULL UNIQUE,
@@ -114,6 +138,7 @@ impl Vault {
         tx.pragma_update(None, "application_id", APP_ID)
             .map_err(|_| StoreError::Locked)?;
         tx.execute_batch(PROJECTS).map_err(|_| StoreError::Locked)?;
+        tx.execute_batch(FACTS).map_err(|_| StoreError::Locked)?;
         tx.pragma_update(None, "user_version", VERSION)
             .map_err(|_| StoreError::Locked)?;
         tx.commit().map_err(|_| StoreError::Locked)?;
@@ -135,15 +160,12 @@ impl Vault {
             return Err(StoreError::Locked);
         }
         configure(&db)?;
+        let tx = db.transaction().map_err(|_| StoreError::Locked)?;
         if version == 1 {
-            let tx = db.transaction().map_err(|_| StoreError::Locked)?;
             tx.execute_batch(PROJECTS).map_err(|_| StoreError::Locked)?;
-            tx.pragma_update(None, "user_version", VERSION)
-                .map_err(|_| StoreError::Locked)?;
-            tx.commit().map_err(|_| StoreError::Locked)?;
         }
         // A composite or partial index cannot establish one identity per root.
-        let unique: u32 = db
+        let unique: u32 = tx
             .query_row(
                 "SELECT count(DISTINCT col.name)
              FROM pragma_index_list('projects') AS idx
@@ -158,8 +180,18 @@ impl Vault {
         if unique != 2 {
             return Err(StoreError::Locked);
         }
-        db.prepare("SELECT id, root, generation FROM projects LIMIT 0")
+        tx.prepare("SELECT id, root, generation FROM projects LIMIT 0")
             .map_err(|_| StoreError::Locked)?;
+        if version < 3 {
+            tx.execute_batch(FACTS).map_err(|_| StoreError::Locked)?;
+            tx.pragma_update(None, "user_version", VERSION)
+                .map_err(|_| StoreError::Locked)?;
+        }
+        tx.prepare("SELECT project_id, id FROM facts LIMIT 0")
+            .map_err(|_| StoreError::Locked)?;
+        tx.prepare("SELECT project_id, fact_id, id, prior_revision_id, sequence, text, source, effective_at, recorded_at FROM revisions LIMIT 0")
+            .map_err(|_| StoreError::Locked)?;
+        tx.commit().map_err(|_| StoreError::Locked)?;
         db.set_db_config(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
             .map_err(|_| StoreError::Locked)?;
         Ok(Self { db })

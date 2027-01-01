@@ -149,7 +149,7 @@ fn encrypted_bootstrap_and_restart() {
     );
     assert_eq!(
         call(&mut client, "admin.unlock", json!({}))["result"],
-        json!({"locked":false,"schema_version":2})
+        json!({"locked":false,"schema_version":3})
     );
     assert_eq!(
         call(&mut client, "memory.health", json!({}))["result"]["locked"],
