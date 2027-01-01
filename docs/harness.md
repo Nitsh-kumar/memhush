@@ -8,17 +8,17 @@ Run `make verify` for all local gates. See the [V1 matrix and evidence](evidence
 - `pm-store` tests in-memory append and forget, plus confirmed canonical registration, aliases, nested roots and denial of unknown paths.
 - The SEC-01 experiment uses SQLCipher with vendored OpenSSL. A clean build needs a C compiler, Make and Perl. Run `./scripts/cargo test --locked -p pm-store --test encryption` with Python 3 and ordinary SQLite available. Separate processes write FTS5 data, test reopening and denial, then verify denial after the parent discards its disposable key.
 - On macOS, `./scripts/cargo test --locked --workspace --test bootstrap --test vault --test keychain` exercises the encrypted registry, isolated disposable Keychains, restart locked and wrong-key denial with a pending WAL. The bootstrap test builds the CLI offline through Cargo and checks setup consent, lock transitions, registration and redirected paths. The daemon requires an explicit absolute MEMHUSH_KEYCHAIN path. Never use personal entries. Linux runs Vault tests with disposable in-memory keys and lacks daemon unlock.
+- The daemon tests cover populated scope denial and bounded request admission. `./scripts/cargo test --locked -p pm-daemon --bin memhush-daemon lock_` exercises priority lock at capacity, cancellation before commit, suppression of undelivered history and delivery of committed ticket receipts. The full daemon binary test suite on macOS also kills a disposable daemon between save commit and reply and tests replay after restart.
 - `make smoke` checks locked health, socket modes, unsafe directories, exclusive startup, stale socket recovery and malformed health envelopes. Use a physical absolute path in a private 0700 directory.
 - Evaluation validates the frozen fixture digest and exercises the validator CLI with malformed copies. No engine scores are produced.
 
 ## What is not covered (in order)
 
-1. Human setup comprehension walkthrough and scans with synthetic fact writes.
-2. Protocol failure tests from `docs/protocol.md` (kill-after-commit,
-   forget-then-retry, purge generation, revoke-while-queued).
+1. Human setup comprehension walkthrough and continuous observation of temporary files during synthetic writes.
+2. Protocol failure tests from `docs/protocol.md` for forget-then-retry, purge generation and revocation while queued. Process interruption during migration still needs coverage.
 3. FIND-01: run `eval/golden.jsonl` against lexical and hybrid search.
 4. Hook p50/p95/p99 across 1,000 invocations including startup.
-5. Cross-project checks with populated daemon sessions. Vault tests cover encrypted counts and guessed IDs using direct synthetic inserts.
+5. Cross-project checks for corrections, deletion, search and pins once those operations are available.
 
 Fixtures must be synthetic. Never put real prompts in `eval/` or `tests/`.
 
@@ -49,7 +49,7 @@ Audit combines the paths changed from launch to HEAD, from HEAD to the index, fr
 
 ## Schema compatibility
 
-The reviewed schema v3 requires project-scoped revision IDs and sequences. The interim synthetic schema at 9fd9a0f lacks one of these constraints. It is unsupported and fails closed. Use a fresh disposable fixture for that experimental build. Keep any existing store intact. The upgrade tests cover v1 and v2, including a simulated schema creation failure in v2.
+The reviewed schema v3 requires project-scoped revision IDs and sequences. The interim synthetic schema at 9fd9a0f lacks one of these constraints. It is unsupported and fails closed. Use a fresh disposable fixture for that experimental build. Keep any existing store intact. Upgrade tests cover versions 1 through 5, including schema creation failure, receipt preservation and seeding v6 per-project counters from surviving revisions. For v6 writes, deleting a fact leaves the sequence counter in place.
 
 ## Interrupted initialization
 
