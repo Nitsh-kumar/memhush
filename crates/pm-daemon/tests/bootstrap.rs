@@ -342,3 +342,62 @@ fn cli_requires_consent_and_reports_real_lock_state() {
     assert_eq!(run("lock", b"", 0).0, "locked\n");
     assert_eq!(run("status", b"", 0).0, "locked\n");
 }
+
+#[test]
+fn cli_confirms_the_physical_project_before_registration() {
+    let cli = build_cli();
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let (_daemon, mut client) = launch(&dir);
+    let projects = tempfile::tempdir().unwrap();
+    let root = projects.path().join("synthetic-project");
+    std::fs::create_dir(&root).unwrap();
+    let alias = projects.path().join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    let register = |path: &Path, answer: &[u8], code: i32| {
+        let mut process = Command::new(&cli)
+            .args(["register"])
+            .arg(path)
+            .env("MEMHUSH_SOCKET", dir.join("test.sock"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        process.stdin.take().unwrap().write_all(answer).unwrap();
+        let output = process.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(code));
+        let prompt = String::from_utf8(output.stderr).unwrap();
+        assert!(prompt.contains(root.canonicalize().unwrap().to_str().unwrap()));
+        check_private(&output.stdout);
+        if code != 0 {
+            assert_eq!(output.stdout.len(), 0);
+        }
+        output.stdout
+    };
+    assert_eq!(
+        call(&mut client, "admin.init", json!({"accept_key_loss":true}))["ok"],
+        true
+    );
+    register(&alias, b"yes\n", 1);
+    assert_eq!(call(&mut client, "admin.unlock", json!({}))["ok"], true);
+    register(&alias, b"no\n", 1);
+    let first = register(&alias, b"yes\n", 0);
+    assert_eq!(first, b"Project registered.\n");
+    let original = call(
+        &mut client,
+        "admin.register",
+        json!({"confirmed":true,"root":root}),
+    )["result"]
+        .clone();
+    assert!(original["project_id"].is_string());
+    assert_eq!(register(&root, b"yes\n", 0), first);
+    assert!(
+        call(
+            &mut client,
+            "admin.register",
+            json!({"confirmed":true,"root":alias})
+        )["result"]
+            .eq(&original)
+    );
+}

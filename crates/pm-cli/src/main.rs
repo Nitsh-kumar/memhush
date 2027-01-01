@@ -107,8 +107,11 @@ fn main() {
         (Some("init"), None) => admin::init(),
         (Some("unlock"), None) => admin::unlock(),
         (Some("lock"), None) => admin::lock(),
+        (Some("register"), Some(path)) if args.next().is_none() => {
+            admin::register(std::path::Path::new(&path))
+        }
         _ => {
-            eprintln!("usage: memhush <status|doctor|init|unlock|lock>");
+            eprintln!("usage: memhush <status|doctor|init|unlock|lock|register ROOT>");
             std::process::exit(2);
         }
     };

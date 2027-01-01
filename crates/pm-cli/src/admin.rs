@@ -64,3 +64,31 @@ pub fn unlock() -> io::Result<()> {
     println!("unlocked");
     Ok(())
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registered {
+    project_id: String,
+    generation: u64,
+    canonical_root: String,
+}
+
+pub fn register(path: &std::path::Path) -> io::Result<()> {
+    let canonical = path.canonicalize()?;
+    let root = canonical.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    if !canonical.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    confirm(&format!(
+        "Register the project rooted at {root:?}? This grants no agent access."
+    ))?;
+    if canonical.canonicalize()? != canonical {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let result: Registered = request("admin.register", &json!({"root":root,"confirmed":true}))?;
+    if result.canonical_root != root || result.generation == 0 || result.project_id.is_empty() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    println!("Project registered.");
+    Ok(())
+}

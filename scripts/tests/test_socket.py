@@ -289,3 +289,25 @@ class CliHealth(unittest.TestCase):
                     self.assertEqual(client.returncode, 1)
                     self.assertEqual(out, b"")
                     self.assertNotIn(b"synthetic-marker", err)
+
+    def test_declining_setup_never_contacts_daemon(self):
+        cli = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug/memhush"
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as server:
+            path = Path(directory).resolve() / "setup.sock"
+            project = path.parent / "synthetic-project\nspoof"
+            project.mkdir()
+            server.bind(str(path))
+            server.listen()
+            server.setblocking(False)
+            path.chmod(0o600)
+            for command in [[cli, "init"], [cli, "register", project]]:
+                result = subprocess.run(command, input=b"no\n", env=dict(os.environ, MEMHUSH_SOCKET=str(path)),
+                                        capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b"")
+                self.assertIn(b"Cancelled", result.stderr)
+                if command[1] == "register":
+                    self.assertIn(br"synthetic-project\nspoof", result.stderr)
+                    self.assertNotIn(b"synthetic-project\nspoof", result.stderr)
+                with self.assertRaises(BlockingIOError):
+                    server.accept()
