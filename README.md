@@ -9,13 +9,11 @@ Read first: `docs/requirements.md` (register), `docs/architecture.md`
 
 ## Status
 
-M1 skeleton. No storage, encryption or embeddings implemented yet.
-`pm-daemon` answers `memory.health` over a Unix socket only.
-The next M1 step is the SQLCipher + Keychain + FTS5 spike (SEC-01).
+M1 development build for synthetic data only. The daemon starts locked and supports encrypted initialization, explicit unlock, project registration and lock. macOS tests use disposable Keychains. The SQLCipher experiment covers FTS5 and WAL recovery. Fact operations, search and host integration remain unfinished. See the [local readiness report](docs/evidence/v1-readiness.md).
 
 ## Build and test
 
-Run `make verify` for all local gates. Run `make plan` to inspect tasks. See [the agent harness](docs/harness.md) for Codex and Antigravity worktrees, test commands and review handoffs. The health fixture uses serde_json. Storage and search remain unverified.
+Run `make verify` for all local gates. Run `make plan` to inspect tasks. See [the agent harness](docs/harness.md) for Codex and Antigravity worktrees, test commands and review handoffs.
 
 ## License
 

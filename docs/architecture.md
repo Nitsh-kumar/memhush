@@ -1,6 +1,6 @@
 # Memhush v1 architecture proposal
 
-For review alongside [the original design](design.md). This document proposes changes before implementation. No controls described here are implemented yet.
+For review alongside [the original design](design.md). This document proposes changes before implementation. See the [verification record](evidence/v1-readiness.md) for implemented controls and open checks.
 
 ## Product promise
 
@@ -46,7 +46,7 @@ Use pm-core, pm-store, pm-embed, pm-daemon, pm-cli, pm-hook and pm-mcp. See the 
 
 This decision supersedes the deferral in sections 1 and 8 of the original design. Protect memory content and derived data from someone who obtains the stored files without the key. File sizes and timestamps may remain visible. Encryption cannot protect an unlocked process or data already sent to a host.
 
-Proposed implementation for M1
+D3 implementation approved for M1
 
 - Use [SQLCipher](https://www.zetetic.net/sqlcipher/design/) for SQLite, including encrypted WAL page data. Keep FTS, vectors, project paths and grants in the encrypted database. Use memory-only temporary storage. Keep host enrollment and consent checks in the daemon.
 - On explicit initialization, generate a random database key using the OS random source and store it in the OS credential store, starting with macOS Keychain. Keep keys out of configuration, arguments and logs. Verify SQLCipher is active and read the keyed schema before serving requests.

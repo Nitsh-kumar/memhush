@@ -7,12 +7,13 @@ Run `make verify` for all local gates. See the [V1 matrix and evidence](evidence
 - `pm-core` checks effective-time selection, default denial across all five host variants and four permissions, and ID uniqueness.
 - `pm-store` tests in-memory append and forget, plus confirmed canonical registration, aliases, nested roots and denial of unknown paths.
 - The SEC-01 experiment uses SQLCipher with vendored OpenSSL. A clean build needs a C compiler, Make and Perl. Run `./scripts/cargo test --locked -p pm-store --test encryption` with Python 3 and ordinary SQLite available. Separate processes write FTS5 data, test reopening and denial, then verify denial after the parent discards its disposable key.
+- On macOS, `./scripts/cargo test --locked --workspace --test bootstrap --test vault --test keychain` exercises the encrypted registry, isolated disposable Keychains, restart locked and wrong-key denial with a pending WAL. The daemon requires an explicit absolute MEMHUSH_KEYCHAIN path. Never use personal entries. Linux runs Vault tests with disposable in-memory keys and lacks daemon unlock.
 - `make smoke` checks locked health, socket modes, unsafe directories, exclusive startup, stale socket recovery and malformed health envelopes. Use a physical absolute path in a private 0700 directory.
 - Evaluation validates the frozen fixture digest and exercises the validator CLI with malformed copies. No engine scores are produced.
 
 ## What is not covered (in order)
 
-1. SEC-01 daemon integration and restart after key loss. The isolated macOS test covers Keychain creation, duplicate denial, lookup and cleanup.
+1. Setup consent walkthrough and scans with actual synthetic fact writes.
 2. Protocol failure tests from `docs/protocol.md` (kill-after-commit,
    forget-then-retry, purge generation, revoke-while-queued).
 3. FIND-01: run `eval/golden.jsonl` against lexical and hybrid search.
