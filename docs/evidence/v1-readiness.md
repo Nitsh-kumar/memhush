@@ -37,7 +37,7 @@ The ten negative rows repeat the same pasta question with different numbers. The
 ## Local verification record
 
 Base `64e416819d8510eef0305ae18e86439d5fa271549cb7ad879715b0941f07b3b7`.
-Combined code revision `f57447a4bcc623af3043b8ae7c7e44e53010d3afcc7119975adf47a72ae07cdc` on integration/m1-readiness. Local macOS arm64, Cargo 1.100.1 and Python 3.14.11. GitHub status and protected main remain unchanged.
+Combined code revision `f57447a4bcc623af3043b8ae7c7e44e53010d3afcc7119975adf47a72ae07cdc` on integration/m1-readiness. Local macOS arm64 and Python 3.14.11. GitHub status and protected main remain unchanged.
 
 | Ticket and tested revisions | Reproduction and outcome |
 | --- | --- |
@@ -64,7 +64,7 @@ Combined code revision `f57447a4bcc623af3043b8ae7c7e44e53010d3afcc7119975adf47a7
 | #3 at c4be7aa, ee78f27 and c619caa | ./scripts/cargo test --locked --workspace --test bootstrap --test vault covered encrypted 24-hour tickets, a 32-pending limit per principal across projects, expiry and denial, and a synthetic receipt failure that rolled back the save. A saved fact and its receipt survived restart alongside cross-project denial. File and output scans found no synthetic marker. |
 | #3 at 9143d11 | Both reviewers ran ./scripts/cargo test --locked -p pm-daemon --bin memhush-daemon --test bootstrap. Killing the disposable daemon after commit yielded EOF before delivery. Unlock after restart exposed one fact, the same receipt on repeat, conflict for changed text and one revision in history. Combined make verify passed. |
 | #3 at c13b758 and f47e216 | Deleting the latest fact and reopening the vault initially reused its sequence. Both reviewers confirmed independent project counters, upgrade with successful receipt replay, conflict and denial, and allocation rollback after a failed receipt. The first combined run caught a stale schema version assertion. The revised assertion requires v6. Combined make verify passed. |
-| #3 and #4 at 589c243 and f57447a | Both reviewers ran ./scripts/cargo test --locked -p pm-daemon --bin memhush-daemon lock_. The tests reproduce overflow, malformed lock denial at capacity, priority lock, undelivered history suppression, database closure, and rollback of queued and uncommitted saves. Review caught a dropped ticket receipt and a save that could commit after lock reservation. The final revision preserves committed receipts and serializes project commits with lock. Clippy initially flagged the length of the race test. |
+| #3 and #4 at 589c243 and f57447a | Both reviewers ran ./scripts/cargo test --locked -p pm-daemon --bin memhush-daemon lock_. The tests reproduce overflow, malformed lock denial at capacity, priority lock, undelivered history suppression, database closure, cancellation of a queued save and rollback of an active save before commit. Review caught a dropped ticket receipt and a save that could commit after lock reservation. The final revision preserves committed receipts and serializes project commits with lock. Clippy initially flagged the length of the race test. |
 | Combined f57447a | make verify passed on macOS with 46 Python and 49 Rust tests, zero ignored Rust tests, locked health, CLI smoke, formatting, Clippy, doc tests, planning and frozen input validation. |
 
 ### Limits and decisions

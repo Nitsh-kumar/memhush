@@ -1,5 +1,7 @@
 mod tickets;
 pub use tickets::{SaveReceipt, Ticket};
+#[cfg(test)]
+mod migration_tests;
 mod reads;
 use crate::{DatabaseKey, KeyProvider, StoreError, validate_directory};
 use pm_core::{Id, Project, ProjectRoots};
@@ -244,6 +246,8 @@ impl Vault {
             tx.pragma_update(None, "user_version", VERSION)
                 .map_err(|_| StoreError::Locked)?;
         }
+        #[cfg(test)]
+        migration_tests::pause_migrator(dir, version);
         tx.commit().map_err(|_| StoreError::Locked)?;
         db.set_db_config(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
             .map_err(|_| StoreError::Locked)?;

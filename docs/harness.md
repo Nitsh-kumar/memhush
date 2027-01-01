@@ -49,7 +49,7 @@ Audit combines the paths changed from launch to HEAD, from HEAD to the index, fr
 
 ## Schema compatibility
 
-The reviewed schema v3 requires project-scoped revision IDs and sequences. The interim synthetic schema at 9fd9a0f lacks one of these constraints. It is unsupported and fails closed. Use a fresh disposable fixture for that experimental build. Keep any existing store intact. Upgrade tests cover versions 1 through 5, including schema creation failure, receipt preservation and seeding v6 per-project counters from surviving revisions. For v6 writes, deleting a fact leaves the sequence counter in place.
+The reviewed schema v3 requires project-scoped revision IDs and sequences. The interim synthetic schema at 9fd9a0f lacks one of these constraints. It is unsupported and fails closed. Use a fresh disposable fixture for that experimental build. Keep any existing store intact. Upgrade tests cover versions 1 through 5, including schema creation failure, receipt preservation and seeding v6 per-project counters from surviving revisions. Deletion in the encrypted v6 fixture leaves the sequence counter in place. Public forget remains pending.
 
 ## Interrupted initialization
 
