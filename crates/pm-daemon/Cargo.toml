@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 [dependencies]
+pm-store = { path = "../pm-store" }
 serde_json = "1"
 rustix = { version = "1", features = ["process", "fs"] }
 [[bin]]

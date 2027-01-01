@@ -10,25 +10,7 @@ fn private(meta: &fs::Metadata, mode: u32) -> bool {
 
 pub fn bind(path: &Path) -> io::Result<(fs::File, UnixListener)> {
     let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
-    if !dir.is_absolute() {
-        return Err(ErrorKind::PermissionDenied.into());
-    }
-    // Validate from the filesystem root down before trusting the leaf.
-    // Sticky scratch directories permit creation but protect owned entries.
-    let ancestors: Vec<_> = dir.ancestors().skip(1).collect();
-    for parent in ancestors.into_iter().rev() {
-        let meta = parent.symlink_metadata()?;
-        if !meta.is_dir()
-            || (meta.uid() != 0 && meta.uid() != rustix::process::geteuid().as_raw())
-            || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0)
-        {
-            return Err(ErrorKind::PermissionDenied.into());
-        }
-    }
-    let info = dir.symlink_metadata()?;
-    if !info.is_dir() || !private(&info, 0o700) || dir.canonicalize()? != dir {
-        return Err(ErrorKind::PermissionDenied.into());
-    }
+    pm_store::validate_directory(dir)?;
     let lock = fs::File::open(dir)?;
     lock.try_lock()?;
     match path.symlink_metadata() {

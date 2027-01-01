@@ -1,7 +1,8 @@
-//! Storage boundary. M1 spike: `SQLCipher` + FTS5 + WAL (SEC-01).
-//! Until the spike lands, only an in-memory test store exists. No plaintext
-//! fallback is permitted anywhere in this crate.
-
+//! Encrypted storage boundary. `MemoryStore` remains a synthetic fixture only.
+mod private;
+mod vault;
+pub use private::validate_directory;
+pub use vault::Vault;
 mod keys;
 #[cfg(target_os = "macos")]
 pub use keys::MacKeychain;

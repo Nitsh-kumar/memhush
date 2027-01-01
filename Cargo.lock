@@ -243,6 +243,7 @@ dependencies = [
 name = "pm-daemon"
 version = "0.1.0"
 dependencies = [
+ "pm-store",
  "rustix",
  "serde_json",
 ]
@@ -266,6 +267,7 @@ dependencies = [
  "getrandom",
  "pm-core",
  "rusqlite",
+ "rustix",
  "security-framework",
  "tempfile",
  "zeroize",

@@ -43,3 +43,47 @@ fn isolated_keychain_reopens_without_replacing_the_key() {
     let reopened = MacKeychain::new(SecKeychain::open(&path).unwrap(), &account);
     assert!(reopened.load().unwrap().eq(&key), "key changed");
 }
+
+#[test]
+fn losing_the_only_key_blocks_unlock_and_reinitialization() {
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    let fixture = path.join("fixture.keychain");
+    let password = zeroize::Zeroizing::new(pm_core::Id::new().to_string());
+    let chain = CreateOptions::new()
+        .password(&password)
+        .prompt_user(false)
+        .create(&fixture)
+        .expect("could not create disposable Keychain");
+    let _cleanup = Disposable(dir);
+    let account = pm_core::Id::new().to_string();
+    let keys = MacKeychain::new(chain, &account);
+    pm_store::Vault::initialize(&path, &keys, true).unwrap();
+    drop(keys);
+    let reopened = SecKeychain::open(&fixture).unwrap();
+    let keys = MacKeychain::new(reopened.clone(), &account);
+    pm_store::Vault::unlock(&path, &keys)
+        .unwrap()
+        .lock()
+        .unwrap();
+    let database = path.join("memory.db");
+    let original = std::fs::read(&database).unwrap();
+    let (_, item) = reopened
+        .find_generic_password("memhush.database.v1", &account)
+        .unwrap();
+    item.delete();
+    assert!(matches!(keys.load(), Err(StoreError::Locked)));
+    assert!(matches!(
+        pm_store::Vault::unlock(&path, &keys),
+        Err(StoreError::Locked)
+    ));
+    assert!(pm_store::Vault::initialize(&path, &keys, true).is_err());
+    assert!(matches!(keys.load(), Err(StoreError::Locked)));
+    assert!(
+        std::fs::read(&database).unwrap() == original,
+        "key loss changed the database"
+    );
+}
