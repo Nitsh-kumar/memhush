@@ -140,9 +140,9 @@ impl Vault {
             .query_row(
                 "SELECT count(DISTINCT col.name)
              FROM pragma_index_list('projects') AS idx
-             JOIN pragma_index_info(idx.name) AS col
+             JOIN pragma_index_xinfo(idx.name) AS col
              WHERE idx.[unique] = 1 AND idx.partial = 0
-               AND col.name IN ('root', 'id')
+               AND col.[key] = 1 AND col.coll = 'BINARY' AND col.name IN ('root', 'id')
                AND (SELECT count(*) FROM pragma_index_info(idx.name)) = 1",
                 [],
                 |row| row.get(0),
@@ -158,8 +158,8 @@ impl Vault {
 
     fn project(&self, root: &str) -> Result<Option<Project>, StoreError> {
         self.db
-            .query_row(
-                "SELECT id, generation FROM projects WHERE root = ?1",
+            .query_one(
+                "SELECT id, generation FROM projects WHERE root COLLATE BINARY = ?1",
                 [root],
                 |row| {
                     Ok(Project {
@@ -185,7 +185,7 @@ impl Vault {
         self.db
             .execute(
                 "INSERT INTO projects (id, root, generation) VALUES (?1, ?2, 1)
-                         ON CONFLICT(root) DO NOTHING",
+                         ON CONFLICT(root COLLATE BINARY) DO NOTHING",
                 params![id.as_bytes(), root],
             )
             .map_err(|_| StoreError::Locked)?;

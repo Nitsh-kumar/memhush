@@ -231,3 +231,41 @@ fn ambiguous_encrypted_registry_never_opens() {
         Err(StoreError::Locked)
     ));
 }
+
+#[test]
+fn case_insensitive_column_cannot_redirect_canonical_lookups() {
+    let (_dir, path, keys) = fixture();
+    legacy_database(&path, &keys, 2);
+    let root = tempfile::Builder::new()
+        .prefix("synthetic-lower")
+        .tempdir()
+        .unwrap();
+    let actual = root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+    db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+        .unwrap();
+    db.execute_batch(
+        "CREATE TABLE projects(id BLOB PRIMARY KEY, root TEXT COLLATE NOCASE, generation INTEGER);
+                      CREATE UNIQUE INDEX by_root ON projects(root COLLATE BINARY);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO projects VALUES(randomblob(16), ?1, 1)",
+        [actual.to_uppercase()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO projects VALUES(randomblob(16), ?1, 2)",
+        [&actual],
+    )
+    .unwrap();
+    db.close().unwrap();
+    let vault = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(vault.resolve(root.path()).unwrap().generation, 2);
+}
