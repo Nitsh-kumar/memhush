@@ -1,5 +1,6 @@
 use crate::{DatabaseKey, KeyProvider, StoreError, private::private, validate_directory};
 use pm_core::{Id, Project, ProjectRoots};
+use rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::fs::OpenOptions;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -43,6 +44,10 @@ fn keyed(dir: &Path, key: &DatabaseKey) -> Result<Connection, StoreError> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|_| StoreError::Locked)?;
+    // Closing even a wrong-key connection can checkpoint a crashed writer's WAL.
+    // Only allow checkpoint-on-close after validating the key and schema.
+    db.set_db_config(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map_err(|_| StoreError::Locked)?;
     db.key(None::<&str>, key.as_ref(), false)
         .map_err(|_| StoreError::Locked)?;
     let cipher: String = db
@@ -102,6 +107,8 @@ impl Vault {
 
     fn create_schema(dir: &Path, key: &DatabaseKey) -> Result<(), StoreError> {
         let mut db = keyed(dir, key)?;
+        db.set_db_config(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
+            .map_err(|_| StoreError::Locked)?;
         configure(&db)?;
         let tx = db.transaction().map_err(|_| StoreError::Locked)?;
         tx.pragma_update(None, "application_id", APP_ID)
@@ -152,6 +159,8 @@ impl Vault {
             return Err(StoreError::Locked);
         }
         db.prepare("SELECT id, root, generation FROM projects LIMIT 0")
+            .map_err(|_| StoreError::Locked)?;
+        db.set_db_config(SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
             .map_err(|_| StoreError::Locked)?;
         Ok(Self { db })
     }

@@ -78,9 +78,13 @@ fn launch(root: &Path) -> (Daemon, BufReader<UnixStream>) {
 
 fn launch_with_chain(root: &Path, chain: &Path) -> (Daemon, BufReader<UnixStream>) {
     let socket = root.join("test.sock");
+    let scratch = root.join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
     let mut daemon = Daemon(
         Command::new(env!("CARGO_BIN_EXE_memhush-daemon"))
             .env("MEMHUSH_SOCKET", &socket)
+            .env("TMPDIR", &scratch)
+            .env("SQLITE_TMPDIR", &scratch)
             .env("MEMHUSH_KEYCHAIN", chain.join("isolated.keychain"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -168,6 +172,12 @@ fn encrypted_bootstrap_and_restart() {
         );
         check_private(&std::fs::read(entry).unwrap());
     }
+    assert!(
+        std::fs::read_dir(dir.join("scratch"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
     drop(client);
     drop(daemon);
     let (_daemon, mut client) = launch(&dir);
@@ -205,10 +215,23 @@ fn missing_and_wrong_keychains_preserve_the_original_store() {
     let dir = original.0.path().canonicalize().unwrap();
     let alternate = other.0.path().canonicalize().unwrap();
     let init = json!({"accept_key_loss":true});
+    let project = tempfile::Builder::new()
+        .prefix("synthetic-project")
+        .tempdir()
+        .unwrap();
+    let register = json!({"root":project.path(),"confirmed":true});
+    let identity;
     {
         let (_daemon, mut client) = launch(&dir);
         assert_eq!(call(&mut client, "admin.init", init.clone())["ok"], true);
+        assert_eq!(call(&mut client, "admin.unlock", json!({}))["ok"], true);
+        identity = call(&mut client, "admin.register", register.clone())["result"].clone();
+        assert!(identity["project_id"].is_string());
     }
+    let wal = dir.join("memory.db-wal");
+    let pending = std::fs::read(&wal).unwrap();
+    assert!(pending.len() > 32);
+    check_private(&pending);
     let database = dir.join("memory.db");
     let bytes = std::fs::read(&database).unwrap();
     for wrong in [false, true] {
@@ -228,9 +251,15 @@ fn missing_and_wrong_keychains_preserve_the_original_store() {
         );
         assert!(
             std::fs::read(&database).unwrap() == bytes,
-            "failed unlock changed database"
+            "failed unlock changed database, wrong key present={wrong}, WAL exists={}",
+            wal.exists()
+        );
+        assert!(
+            std::fs::read(&wal).unwrap() == pending,
+            "failed unlock changed pending WAL"
         );
     }
     let (_daemon, mut client) = launch(&dir);
     assert_eq!(call(&mut client, "admin.unlock", json!({}))["ok"], true);
+    assert!(call(&mut client, "admin.register", register)["result"].eq(&identity));
 }
