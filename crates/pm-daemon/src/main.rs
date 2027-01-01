@@ -160,6 +160,8 @@ fn response(line: &[u8], state: &mut State, session: &mut Option<pm_core::Id>) -
         Ok(result) => json!({"v":1,"id":id,"ok":true,"result":result}),
         Err(error) => {
             let code = match error {
+                StoreError::Busy => "daemon_busy",
+                StoreError::StaleGeneration => "stale_generation",
                 StoreError::Forbidden => "forbidden",
                 StoreError::Locked => "locked",
                 StoreError::Invalid => "invalid",

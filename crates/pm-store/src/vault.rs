@@ -1,3 +1,5 @@
+mod tickets;
+pub use tickets::Ticket;
 mod reads;
 use crate::{DatabaseKey, KeyProvider, StoreError, validate_directory};
 use pm_core::{Id, Project, ProjectRoots};
@@ -9,7 +11,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 const DATABASE: &str = "memory.db";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const FACTS: &str = "CREATE TABLE facts (
     project_id BLOB NOT NULL REFERENCES projects(id),
     id BLOB NOT NULL CHECK(length(id) = 16),
@@ -95,15 +97,17 @@ fn configure(db: &Connection) -> Result<(), StoreError> {
         .map_err(|_| StoreError::Locked)
 }
 
-// These objects were introduced together in v3. Only accept the DDL emitted
+// Only accept the DDL emitted
 // by the supported migration, including composite keys and predecessor links.
-fn fact_schema(db: &Connection, create: bool) -> Result<(), StoreError> {
-    for (name, ddl) in [
-        ("facts", FACTS),
-        ("revisions", REVISIONS),
-        ("revision_history", HISTORY_INDEX),
+fn schema(db: &Connection, version: u32) -> Result<(), StoreError> {
+    for (name, ddl, introduced) in [
+        ("facts", FACTS, 3),
+        ("revisions", REVISIONS, 3),
+        ("revision_history", HISTORY_INDEX, 3),
+        ("tickets", tickets::TICKETS, 4),
+        ("ticket_limit", tickets::PENDING, 4),
     ] {
-        if create {
+        if version < introduced {
             db.execute_batch(ddl).map_err(|_| StoreError::Locked)?;
         }
         let actual: String = db
@@ -164,7 +168,7 @@ impl Vault {
         tx.pragma_update(None, "application_id", APP_ID)
             .map_err(|_| StoreError::Locked)?;
         tx.execute_batch(PROJECTS).map_err(|_| StoreError::Locked)?;
-        fact_schema(&tx, true)?;
+        schema(&tx, 0)?;
         tx.pragma_update(None, "user_version", VERSION)
             .map_err(|_| StoreError::Locked)?;
         tx.commit().map_err(|_| StoreError::Locked)?;
@@ -208,8 +212,8 @@ impl Vault {
         }
         tx.prepare("SELECT id, root, generation FROM projects LIMIT 0")
             .map_err(|_| StoreError::Locked)?;
-        fact_schema(&tx, version < 3)?;
-        if version < 3 {
+        schema(&tx, version)?;
+        if version < VERSION {
             tx.pragma_update(None, "user_version", VERSION)
                 .map_err(|_| StoreError::Locked)?;
         }

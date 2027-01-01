@@ -79,9 +79,12 @@ impl State {
         }
         if bound.is_some()
             || request.session.is_some()
-            || matches!(method, "memory.status" | "memory.history")
+            || matches!(
+                method,
+                "memory.status" | "memory.history" | "mutation.begin"
+            )
         {
-            let vault = self.vault.as_ref().ok_or(StoreError::Locked)?;
+            let vault = self.vault.as_mut().ok_or(StoreError::Locked)?;
             let id = bound.ok_or(StoreError::Forbidden)?;
             let session = self.sessions.get(&id).ok_or(StoreError::Forbidden)?;
             if request.session.as_deref() != Some(id.to_string().as_str()) {
@@ -96,6 +99,12 @@ impl State {
                 return Err(StoreError::Forbidden);
             }
             return match method {
+                "mutation.begin" if params == &json!({"method":"memory.save"}) => {
+                    let ticket = vault.begin_local_save(project)?;
+                    Ok(
+                        json!({"mutation_id":ticket.id.to_string(),"generation":ticket.generation,"expires_at":ticket.expires_at}),
+                    )
+                }
                 "memory.history" => history::page(vault, project, request),
                 "memory.status" if params == &json!({}) => Ok(json!({
                     "fact_count":vault.fact_count(project)?,

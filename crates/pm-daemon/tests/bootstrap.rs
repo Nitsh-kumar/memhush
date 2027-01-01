@@ -161,7 +161,7 @@ fn encrypted_bootstrap_and_restart() {
     );
     assert_eq!(
         call(&mut client, "admin.unlock", json!({}))["result"],
-        json!({"locked":false,"schema_version":3})
+        json!({"locked":false,"schema_version":4})
     );
     assert_eq!(
         call(&mut client, "memory.health", json!({}))["result"]["locked"],
@@ -563,4 +563,89 @@ fn nested_registration_invalidates_an_open_parent_binding() {
         true
     );
     assert_eq!(status()["error"]["code"], "forbidden");
+}
+
+fn local_session(dir: &Path, root: &Path) -> (BufReader<UnixStream>, String) {
+    let mut client = BufReader::new(UnixStream::connect(dir.join("test.sock")).unwrap());
+    client
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let result = call(
+        &mut client,
+        "session.open",
+        json!({"role":"local","root":root}),
+    );
+    (
+        client,
+        result["result"]["session"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[test]
+fn pending_tickets_are_bounded_across_projects_and_restarts() {
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let begin = json!({"method":"memory.save"});
+    let (daemon, mut admin) = launch(&dir);
+    assert_eq!(
+        call(&mut admin, "admin.init", json!({"accept_key_loss":true}))["ok"],
+        true
+    );
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    for root in [a.path(), b.path()] {
+        assert_eq!(
+            call(
+                &mut admin,
+                "admin.register",
+                json!({"root":root,"confirmed":true})
+            )["ok"],
+            true
+        );
+    }
+    let (mut client, sid) = local_session(&dir, a.path());
+    for bad in [
+        json!({"method":"memory.status"}),
+        json!({"method":"memory.save","principal":"local"}),
+    ] {
+        assert_eq!(
+            scoped(&mut client, "mutation.begin", bad, Some(&sid))["error"]["code"],
+            "invalid"
+        );
+    }
+    let mut issued = std::collections::HashSet::new();
+    for _ in 0..32 {
+        let start = time::OffsetDateTime::now_utc();
+        let reply = scoped(&mut client, "mutation.begin", begin.clone(), Some(&sid));
+        assert_eq!(reply["ok"], true);
+        let ticket = &reply["result"];
+        assert_eq!(ticket.as_object().unwrap().len(), 3);
+        assert_eq!(ticket["generation"], 1);
+        let id = ticket["mutation_id"]
+            .as_str()
+            .unwrap()
+            .parse::<pm_core::Id>()
+            .unwrap();
+        assert!(issued.insert(id));
+        let expiry = time::OffsetDateTime::parse(
+            ticket["expires_at"].as_str().unwrap(),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        let issued_at = expiry - time::Duration::DAY;
+        assert!(
+            issued_at >= start - time::Duration::MICROSECOND
+                && issued_at <= time::OffsetDateTime::now_utc()
+        );
+    }
+    drop(daemon);
+    let (_daemon, mut admin) = launch(&dir);
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    let (mut client, sid) = local_session(&dir, b.path());
+    assert_eq!(
+        scoped(&mut client, "mutation.begin", begin, Some(&sid))["error"]["code"],
+        "daemon_busy"
+    );
 }

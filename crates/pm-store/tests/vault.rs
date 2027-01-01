@@ -59,7 +59,7 @@ fn consent_then_explicit_unlock_never_reinitializes() {
         "failed access altered the database"
     );
     let vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 3);
+    assert_eq!(vault.schema_version(), 4);
     vault.lock().unwrap();
 }
 
@@ -186,7 +186,7 @@ fn v1_upgrade_survives_reopen_and_does_not_repeat() {
     let (_dir, path, keys) = fixture();
     legacy_database(&path, &keys, 1);
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 3);
+    assert_eq!(vault.schema_version(), 4);
     let root = tempfile::tempdir().unwrap();
     let project = vault.register(root.path(), true).unwrap();
     vault.lock().unwrap();
@@ -504,4 +504,47 @@ fn matching_column_names_cannot_substitute_for_scope_constraints() {
         Vault::unlock(&path, &keys),
         Err(StoreError::Locked)
     ));
+}
+
+#[test]
+fn v3_upgrade_preserves_scoped_history_and_rejects_stale_ticket_requests() {
+    let (_dir, path, keys) = fixture();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(project_dir.path(), true).unwrap();
+    vault.lock().unwrap();
+    let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+    db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+        .unwrap();
+    db.execute_batch("DROP TABLE tickets; PRAGMA user_version=3;")
+        .unwrap();
+    let fact = pm_core::Id::new();
+    let revision = pm_core::Id::new();
+    db.execute(
+        "INSERT INTO facts(project_id,id) VALUES(?1,?2)",
+        [project.id.as_bytes(), fact.as_bytes()],
+    )
+    .unwrap();
+    db.execute("INSERT INTO revisions(project_id,fact_id,id,sequence,text,source,effective_at,recorded_at)
+        VALUES(?1,?2,?3,1,'synthetic','local','2027-01-01T00:00:00.000000Z','2027-01-01T00:00:00.000000Z')",
+        [project.id.as_bytes(),fact.as_bytes(),revision.as_bytes()]).unwrap();
+    db.close().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(vault.schema_version(), 4);
+    let mut stale = project.clone();
+    stale.generation += 1;
+    assert!(matches!(
+        vault.begin_local_save(&stale),
+        Err(StoreError::StaleGeneration)
+    ));
+    let ticket = vault.begin_local_save(&project).unwrap();
+    assert_eq!(ticket.generation, project.generation);
+    vault.lock().unwrap();
+    let vault = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(vault.resolve(project_dir.path()).unwrap(), project);
+    assert_eq!(
+        vault.next_revision(&project, fact, 0).unwrap().unwrap().id,
+        revision
+    );
 }

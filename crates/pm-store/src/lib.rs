@@ -1,7 +1,7 @@
 //! Encrypted storage boundary. `MemoryStore` remains a synthetic fixture only.
 mod vault;
 pub use pm_core::validate_directory;
-pub use vault::{HistoryEntry, Vault};
+pub use vault::{HistoryEntry, Ticket, Vault};
 mod keys;
 #[cfg(target_os = "macos")]
 pub use keys::MacKeychain;
@@ -15,6 +15,8 @@ use std::sync::Mutex;
 
 #[derive(Debug)]
 pub enum StoreError {
+    Busy,
+    StaleGeneration,
     Forbidden,
     Locked,
     NotFound,
