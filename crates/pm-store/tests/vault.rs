@@ -59,7 +59,7 @@ fn consent_then_explicit_unlock_never_reinitializes() {
         "failed access altered the database"
     );
     let vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 6);
+    assert_eq!(vault.schema_version(), 7);
     vault.lock().unwrap();
 }
 
@@ -186,7 +186,7 @@ fn v1_upgrade_survives_reopen_and_does_not_repeat() {
     let (_dir, path, keys) = fixture();
     legacy_database(&path, &keys, 1);
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 6);
+    assert_eq!(vault.schema_version(), 7);
     let root = tempfile::tempdir().unwrap();
     let project = vault.register(root.path(), true).unwrap();
     vault.lock().unwrap();
@@ -517,7 +517,7 @@ fn v3_upgrade_preserves_scoped_history_and_rejects_stale_ticket_requests() {
     let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
     db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
         .unwrap();
-    db.execute_batch("DROP TABLE tickets; DROP TABLE project_sequences; PRAGMA user_version=3;")
+    db.execute_batch("DROP TABLE tickets; DROP TABLE grants; DROP TABLE project_sequences; PRAGMA user_version=3;")
         .unwrap();
     let fact = pm_core::Id::new();
     let revision = pm_core::Id::new();
@@ -531,7 +531,7 @@ fn v3_upgrade_preserves_scoped_history_and_rejects_stale_ticket_requests() {
         [project.id.as_bytes(),fact.as_bytes(),revision.as_bytes()]).unwrap();
     db.close().unwrap();
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 6);
+    assert_eq!(vault.schema_version(), 7);
     let mut stale = project.clone();
     stale.generation += 1;
     assert!(matches!(
@@ -638,12 +638,12 @@ fn v5_upgrade_seeds_the_sequence_and_preserves_the_receipt() {
     let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
     db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
         .unwrap();
-    db.execute_batch("DROP TABLE project_sequences; PRAGMA user_version=5;")
+    db.execute_batch("DROP TABLE grants; DROP TABLE project_sequences; PRAGMA user_version=5;")
         .unwrap();
     db.close().unwrap();
 
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 6);
+    assert_eq!(vault.schema_version(), 7);
     let replay = vault
         .save_local(&project, &ticket, "synthetic receipt")
         .unwrap();
@@ -691,7 +691,7 @@ fn pending_index_upgrade_preserves_tickets_and_reclaims_only_expired_capacity() 
         db
     };
     let db = open();
-    db.execute_batch("DROP TABLE project_sequences; DROP INDEX ticket_limit; CREATE INDEX ticket_limit ON tickets(principal,state,deadline); PRAGMA user_version=4").unwrap();
+    db.execute_batch("DROP TABLE grants; DROP TABLE project_sequences; DROP INDEX ticket_limit; CREATE INDEX ticket_limit ON tickets(principal,state,deadline); PRAGMA user_version=4").unwrap();
     db.execute(
         "UPDATE tickets SET deadline='2000-01-01T00:00:00.000000Z' WHERE id=?1",
         [expired.id.as_bytes()],
@@ -936,4 +936,135 @@ fn purged_generation_fixture_denies_old_and_substituted_ticket_generations() {
         .save_local(&current, &fresh, "synthetic fresh fact")
         .unwrap();
     assert_eq!(vault.fact_count(&current).unwrap(), 1);
+}
+
+#[test]
+fn grant_decisions_persist_for_only_the_confirmed_host_operation_and_project() {
+    use pm_core::{Host, Permission};
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let other_root = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let other = vault.register(other_root.path(), true).unwrap();
+    let host = Host::ClaudeCode;
+    assert!(
+        !vault
+            .grant_allows(&project, host, Permission::Save)
+            .unwrap()
+    );
+    assert!(matches!(
+        vault.set_grant(&project, host, Permission::Save, true, false),
+        Err(StoreError::Forbidden)
+    ));
+    assert!(
+        !vault
+            .grant_allows(&project, host, Permission::Save)
+            .unwrap()
+    );
+    vault
+        .set_grant(&project, host, Permission::Save, true, true)
+        .unwrap();
+    vault.lock().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    assert!(
+        vault
+            .grant_allows(&project, host, Permission::Save)
+            .unwrap()
+    );
+    assert!(!vault.grant_allows(&other, host, Permission::Save).unwrap());
+    assert!(
+        !vault
+            .grant_allows(&project, Host::Codex, Permission::Save)
+            .unwrap()
+    );
+    assert!(
+        !vault
+            .grant_allows(&project, host, Permission::Recall)
+            .unwrap()
+    );
+    assert!(
+        !vault
+            .grant_allows(&project, host, Permission::AutomaticSharing)
+            .unwrap()
+    );
+    assert!(matches!(
+        vault.set_grant(&project, Host::LocalCli, Permission::Save, true, true),
+        Err(StoreError::Invalid)
+    ));
+    let mut stale = project.clone();
+    stale.generation += 1;
+    assert!(matches!(
+        vault.set_grant(&stale, host, Permission::Save, false, true),
+        Err(StoreError::StaleGeneration)
+    ));
+    assert!(matches!(
+        vault.grant_allows(&stale, host, Permission::Save),
+        Err(StoreError::StaleGeneration)
+    ));
+    assert!(
+        vault
+            .grant_allows(&project, host, Permission::Save)
+            .unwrap()
+    );
+    vault
+        .set_grant(&project, host, Permission::Recall, true, true)
+        .unwrap();
+    vault
+        .set_grant(&project, host, Permission::Save, false, true)
+        .unwrap();
+    vault
+        .set_grant(&project, host, Permission::Save, false, true)
+        .unwrap();
+    vault.lock().unwrap();
+    let vault = Vault::unlock(&path, &keys).unwrap();
+    assert!(
+        !vault
+            .grant_allows(&project, host, Permission::Save)
+            .unwrap()
+    );
+    assert!(
+        vault
+            .grant_allows(&project, host, Permission::Recall)
+            .unwrap()
+    );
+}
+
+#[test]
+fn v6_upgrade_preserves_receipts_and_denies_grants_by_default() {
+    use pm_core::{Host, Permission};
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let text = "synthetic legacy decision";
+    let saved = vault.save_local(&project, &ticket, text).unwrap();
+    vault.lock().unwrap();
+
+    let db = open_lifecycle_fixture(&path, &keys);
+    db.execute_batch("BEGIN IMMEDIATE; DROP TABLE grants; PRAGMA user_version=6; COMMIT")
+        .unwrap();
+    db.close().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(vault.schema_version(), 7);
+    assert_eq!(vault.resolve(root.path()).unwrap(), project);
+    let replay = vault.save_local(&project, &ticket, text).unwrap();
+    assert_eq!(replay.fact_id, saved.fact_id);
+    assert_eq!(replay.revision_id, saved.revision_id);
+    assert_eq!(vault.fact_count(&project).unwrap(), 1);
+    for permission in [
+        Permission::Save,
+        Permission::Recall,
+        Permission::Forget,
+        Permission::AutomaticSharing,
+    ] {
+        assert!(
+            !vault
+                .grant_allows(&project, Host::ClaudeCode, permission)
+                .unwrap()
+        );
+    }
 }

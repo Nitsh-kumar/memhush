@@ -1,3 +1,4 @@
+mod grants;
 mod tickets;
 pub use tickets::{SaveReceipt, Ticket};
 #[cfg(test)]
@@ -13,7 +14,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 const DATABASE: &str = "memory.db";
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const FACTS: &str = "CREATE TABLE facts (
     project_id BLOB NOT NULL REFERENCES projects(id),
     id BLOB NOT NULL CHECK(length(id) = 16),
@@ -117,6 +118,7 @@ fn schema(db: &Connection, version: u32) -> Result<(), StoreError> {
         ("tickets", tickets::TICKETS, 4),
         ("ticket_limit", tickets::PENDING, 5),
         ("project_sequences", PROJECT_SEQUENCES, 6),
+        ("grants", grants::GRANTS, 7),
     ] {
         if version < introduced {
             db.execute_batch(ddl).map_err(|_| StoreError::Locked)?;

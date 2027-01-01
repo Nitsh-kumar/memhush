@@ -109,7 +109,7 @@ fn killed_migration_rolls_back_and_can_retry() {
     let key = keys.load().unwrap();
     let db = keyed(&dir, &key).unwrap();
     db.execute_batch(
-        "BEGIN IMMEDIATE; DROP TABLE project_sequences; PRAGMA user_version=5; COMMIT",
+        "BEGIN IMMEDIATE; DROP TABLE grants; DROP TABLE project_sequences; PRAGMA user_version=5; COMMIT",
     )
     .unwrap();
     db.close().unwrap();
@@ -123,7 +123,7 @@ fn killed_migration_rolls_back_and_can_retry() {
     );
     assert_eq!(
         db.query_one(
-            "SELECT count(*) FROM sqlite_schema WHERE name='project_sequences'",
+            "SELECT count(*) FROM sqlite_schema WHERE name IN ('project_sequences','grants')",
             [],
             |row| row.get::<_, u32>(0),
         )
