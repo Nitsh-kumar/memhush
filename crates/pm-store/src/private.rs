@@ -30,5 +30,12 @@ pub fn validate_directory(dir: &Path) -> io::Result<()> {
     if !info.is_dir() || !private(&info, 0o700) || dir.canonicalize()? != dir {
         return Err(ErrorKind::PermissionDenied.into());
     }
+    for parent in dir.ancestors() {
+        // Git worktrees use a .git file instead of a directory.
+        match parent.join(".git").symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            _ => return Err(ErrorKind::PermissionDenied.into()),
+        }
+    }
     Ok(())
 }

@@ -1,4 +1,8 @@
-//! Health-only harness fixture. No storage or administrative operations.
+//! Per-account daemon. Every launch starts locked.
+mod admin;
+use admin::State;
+use pm_store::StoreError;
+use std::sync::{Arc, Mutex};
 mod endpoint;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -20,20 +24,25 @@ fn main() -> std::io::Result<()> {
         )
     })?;
     let (_instance, listener) = endpoint::bind(std::path::Path::new(&path))?;
+    let dir = std::path::Path::new(&path)
+        .parent()
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    let state = Arc::new(Mutex::new(State::new(dir)));
     let mut clients: Vec<std::thread::JoinHandle<()>> = Vec::new();
     for stream in listener.incoming() {
         let stream = stream?;
         clients.retain(|client| !client.is_finished());
         if clients.len() < MAX_CLIENTS {
+            let state = Arc::clone(&state);
             clients.push(std::thread::Builder::new().spawn(move || {
-                let _ = handle(&stream);
+                let _ = handle(&stream, &state);
             })?);
         }
     }
     Ok(())
 }
 
-fn handle(mut stream: &UnixStream) -> std::io::Result<()> {
+fn handle(mut stream: &UnixStream, state: &Mutex<State>) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
     stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
     let mut line = Vec::new();
@@ -62,7 +71,11 @@ fn handle(mut stream: &UnixStream) -> std::io::Result<()> {
                 break;
             }
         }
-        let Some(reply) = response(&line) else {
+        // Serialize delivery with lock acknowledgement.
+        let Ok(mut guard) = state.lock() else {
+            return Ok(());
+        };
+        let Some(reply) = response(&line, &mut guard) else {
             return Ok(());
         };
         let frame = format!("{reply}\n");
@@ -74,7 +87,7 @@ fn handle(mut stream: &UnixStream) -> std::io::Result<()> {
     }
 }
 
-fn response(line: &[u8]) -> Option<Value> {
+fn response(line: &[u8], state: &mut State) -> Option<Value> {
     let request = serde_json::from_slice::<Value>(line).ok()?;
     let id = request["id"].as_str()?;
     let reply = if id.is_empty() || id.len() > ID_LIMIT {
@@ -83,10 +96,22 @@ fn response(line: &[u8]) -> Option<Value> {
         json!({"v":1,"id":id,"ok":false,"error":{"code":"unsupported_version"}})
     } else if request["v"] == 1
         && request.as_object().is_some_and(|fields| fields.len() == 4)
-        && request["method"] == "memory.health"
-        && request["params"] == json!({})
+        && request["params"].is_object()
     {
-        json!({"v":1,"id":id,"ok":true,"result":{"v":1,"locked":true}})
+        match state.dispatch(
+            request["method"].as_str().unwrap_or_default(),
+            &request["params"],
+        ) {
+            Ok(result) => json!({"v":1,"id":id,"ok":true,"result":result}),
+            Err(error) => {
+                let code = match error {
+                    StoreError::Locked => "locked",
+                    StoreError::Invalid => "invalid",
+                    StoreError::NotFound => "not_found",
+                };
+                json!({"v":1,"id":id,"ok":false,"error":{"code":code}})
+            }
+        }
     } else {
         json!({"v":1,"id":id,"ok":false,"error":{"code":"invalid"}})
     };

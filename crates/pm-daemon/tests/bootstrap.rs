@@ -1,0 +1,153 @@
+#![cfg(target_os = "macos")]
+//! SEC-01 and SCOPE-01. Only use an isolated synthetic Keychain.
+use security_framework::os::macos::keychain::CreateOptions;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::{fs::PermissionsExt, net::UnixStream};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+struct Fixture(tempfile::TempDir);
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let password = zeroize::Zeroizing::new(pm_core::Id::new().to_string());
+        CreateOptions::new()
+            .password(&password)
+            .prompt_user(false)
+            .create(dir.path().join("isolated.keychain"))
+            .expect("isolated keychain required");
+        Self(dir)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let cleanup = Command::new("/usr/bin/security")
+            .arg("delete-keychain")
+            .arg(self.0.path().join("isolated.keychain"))
+            .output();
+        assert!(
+            cleanup.is_ok_and(|out| out.status.success()) || std::thread::panicking(),
+            "keychain cleanup failed"
+        );
+    }
+}
+
+struct Daemon(Child);
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        self.0.wait().unwrap();
+    }
+}
+
+fn launch(root: &Path) -> (Daemon, BufReader<UnixStream>) {
+    let socket = root.join("test.sock");
+    let mut daemon = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_memhush-daemon"))
+            .env("MEMHUSH_SOCKET", &socket)
+            .env("MEMHUSH_KEYCHAIN", root.join("isolated.keychain"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    for _ in 0..150 {
+        assert!(daemon.0.try_wait().unwrap().is_none(), "early daemon exit");
+        if let Ok(stream) = UnixStream::connect(&socket) {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            return (daemon, BufReader::new(stream));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("socket unavailable");
+}
+
+fn call(client: &mut BufReader<UnixStream>, method: &str, params: Value) -> Value {
+    let id = pm_core::Id::new().to_string();
+    let mut frame = json!({"v":1,"id":id,"method":method});
+    frame["params"] = params;
+    writeln!(client.get_mut(), "{frame}").unwrap();
+    let mut line = String::new();
+    client.read_line(&mut line).unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["id"], id);
+    assert_eq!(reply["v"], 1);
+    reply
+}
+
+#[test]
+fn encrypted_bootstrap_and_restart() {
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let (daemon, mut client) = launch(&dir);
+    assert_eq!(
+        call(&mut client, "admin.init", json!({"accept_key_loss":false}))["error"]["code"],
+        "invalid"
+    );
+    assert!(!dir.join("memory.db").exists());
+    let init = json!({"accept_key_loss":true});
+    assert_eq!(
+        call(&mut client, "admin.init", init.clone())["result"],
+        json!({"locked":true,"initialized":true})
+    );
+    assert_eq!(call(&mut client, "admin.init", init)["ok"], false);
+    assert_eq!(
+        call(&mut client, "memory.health", json!({}))["result"]["locked"],
+        true
+    );
+    assert_eq!(
+        call(&mut client, "admin.unlock", json!({}))["result"],
+        json!({"locked":false,"schema_version":2})
+    );
+    assert_eq!(
+        call(&mut client, "memory.health", json!({}))["result"]["locked"],
+        false
+    );
+    let project = tempfile::Builder::new()
+        .prefix("synthetic-project")
+        .tempdir()
+        .unwrap();
+    let register = json!({"root":project.path(),"confirmed":true});
+    let result = call(&mut client, "admin.register", register.clone())["result"].clone();
+    assert_eq!(result["generation"], 1);
+    assert!(result["canonical_root"].eq(&json!(project.path().canonicalize().unwrap())));
+    assert!(result["project_id"].is_string());
+    drop(client);
+    drop(daemon);
+    let (_daemon, mut client) = launch(&dir);
+    assert_eq!(
+        call(&mut client, "admin.register", register.clone())["error"]["code"],
+        "locked"
+    );
+    assert_eq!(
+        call(&mut client, "memory.health", json!({}))["result"]["locked"],
+        true
+    );
+    assert_eq!(
+        call(&mut client, "admin.unlock", json!({}))["result"]["locked"],
+        false
+    );
+    assert!(call(&mut client, "admin.register", register)["result"].eq(&result));
+    assert_eq!(
+        call(
+            &mut client,
+            "admin.register",
+            json!({"root":project.path(),"confirmed":false})
+        )["error"]["code"],
+        "invalid"
+    );
+    assert_eq!(
+        call(&mut client, "admin.lock", json!({}))["result"]["locked"],
+        true
+    );
+}

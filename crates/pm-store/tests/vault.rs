@@ -269,3 +269,18 @@ fn case_insensitive_column_cannot_redirect_canonical_lookups() {
     let vault = Vault::unlock(&path, &keys).unwrap();
     assert_eq!(vault.resolve(root.path()).unwrap().generation, 2);
 }
+
+#[test]
+fn a_checkout_cannot_host_the_private_store() {
+    let (_dir, root, keys) = fixture();
+    fs::write(root.join(".git"), "gitdir: synthetic").unwrap();
+    let path = root.join("private");
+    fs::create_dir(&path).unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(
+        Vault::initialize(&path, &keys, true),
+        Err(StoreError::Invalid)
+    ));
+    assert!(keys.load().is_err());
+    assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+}

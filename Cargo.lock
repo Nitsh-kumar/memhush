@@ -243,9 +243,13 @@ dependencies = [
 name = "pm-daemon"
 version = "0.1.0"
 dependencies = [
+ "pm-core",
  "pm-store",
  "rustix",
+ "security-framework",
  "serde_json",
+ "tempfile",
+ "zeroize",
 ]
 
 [[package]]
