@@ -107,49 +107,11 @@ raise SystemExit(1)
     );
 }
 
-#[test]
-fn encrypted_fts_survives_restart() {
-    // The child writes in a fresh private directory. Only the anonymous pipe carries the key.
-    let mut key = Zeroizing::new([0u8; 32]);
-    if std::env::var_os("MEMHUSH_TEST_WRITER").is_some() {
-        std::io::stdin().read_exact(key.as_mut()).unwrap();
-        write_fixture(Path::new("."), &key);
-        return;
-    }
-    getrandom::fill(key.as_mut()).unwrap();
-    let dir = tempfile::Builder::new()
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir()
-        .unwrap();
-    let mut writer = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "encrypted_fts_survives_restart", "--nocapture"])
-        .current_dir(dir.path())
-        .env("MEMHUSH_TEST_WRITER", "1")
-        .env("SQLITE_TMPDIR", dir.path())
-        .env("TMPDIR", dir.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writer
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(key.as_ref())
-        .unwrap();
-    let output = writer.wait_with_output().unwrap();
-    assert_private(&output.stdout);
-    assert_private(&output.stderr);
-    assert!(
-        output.status.success(),
-        "encrypted writer or live file checks failed"
-    );
-
-    let path = dir.path().join(DATABASE);
+fn check_reopen(dir: &Path, key: &[u8; 32]) {
+    let path = dir.join(DATABASE);
     let original = fs::read(&path).unwrap();
-    ordinary_sqlite_denies(dir.path());
-    let mut wrong = key.clone();
+    ordinary_sqlite_denies(dir);
+    let mut wrong = Zeroizing::new(*key);
     wrong[0] ^= 1;
     for denied in [None, Some(&*wrong)] {
         let result = read_fixture(&path, denied);
@@ -162,7 +124,69 @@ fn encrypted_fts_survives_restart() {
             "failed access changed the database"
         );
     }
-    let retrieved = read_fixture(&path, Some(&key)).unwrap();
+    let retrieved = read_fixture(&path, Some(key)).unwrap();
     assert!(retrieved.eq(MARKER), "FTS returned unexpected content");
+    check_files(dir);
+}
+
+fn run_stage(dir: &Path, stage: &str, key: Option<&[u8; 32]>) {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "encrypted_fts_survives_restart", "--nocapture"])
+        .current_dir(dir)
+        .env("MEMHUSH_TEST_STAGE", stage)
+        .env("SQLITE_TMPDIR", dir)
+        .env("TMPDIR", dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Some(key) = key {
+        child.stdin.take().unwrap().write_all(key).unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_private(&output.stdout);
+    assert_private(&output.stderr);
+    assert!(output.status.success(), "encrypted {stage} stage failed");
+}
+
+#[test]
+fn encrypted_fts_survives_restart() {
+    let mut key = Zeroizing::new([0u8; 32]);
+    if let Ok(stage) = std::env::var("MEMHUSH_TEST_STAGE") {
+        if stage == "lost" {
+            let path = Path::new(DATABASE);
+            let original = fs::read(path).unwrap();
+            assert_eq!(
+                read_fixture(path, None)
+                    .err()
+                    .and_then(|e| e.sqlite_error_code()),
+                Some(ErrorCode::NotADatabase)
+            );
+            assert!(
+                fs::read(path).unwrap() == original,
+                "key loss changed the database"
+            );
+            return;
+        }
+        std::io::stdin().read_exact(key.as_mut()).unwrap();
+        match stage.as_str() {
+            "write" => write_fixture(Path::new("."), &key),
+            "read" => check_reopen(Path::new("."), &key),
+            _ => panic!("invalid fixture stage"),
+        }
+        return;
+    }
+
+    getrandom::fill(key.as_mut()).unwrap();
+    let dir = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    // Only the writer and first reader receive the disposable key via a pipe.
+    run_stage(dir.path(), "write", Some(&key));
+    run_stage(dir.path(), "read", Some(&key));
+    drop(key);
+    run_stage(dir.path(), "lost", None);
     check_files(dir.path());
 }

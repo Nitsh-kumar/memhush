@@ -6,7 +6,7 @@ Run `make verify` for all local gates. See the [V1 matrix and evidence](evidence
 
 - `pm-core` checks effective-time selection, default denial across all five host variants and four permissions, and ID uniqueness.
 - `pm-store` tests in-memory append and forget, plus confirmed canonical registration, aliases, nested roots and denial of unknown paths.
-- The SEC-01 experiment uses test-only SQLCipher with vendored OpenSSL. A clean build needs a C compiler, Make and Perl. Run `./scripts/cargo test --locked -p pm-store --test encryption` with Python 3 and ordinary SQLite available. A disposable child writes FTS5 data and the parent tests reopening and denial.
+- The SEC-01 experiment uses test-only SQLCipher with vendored OpenSSL. A clean build needs a C compiler, Make and Perl. Run `./scripts/cargo test --locked -p pm-store --test encryption` with Python 3 and ordinary SQLite available. Separate processes write FTS5 data, test reopening and denial, then verify denial after the parent discards its disposable key.
 - `make smoke` checks locked health, socket modes, unsafe directories, exclusive startup, stale socket recovery and malformed health envelopes. Use a physical absolute path in a private 0700 directory.
 - Evaluation validates the frozen fixture digest and exercises the validator CLI with malformed copies. No engine scores are produced.
 
@@ -25,10 +25,10 @@ Fixtures must be synthetic. Never put real prompts in `eval/` or `tests/`.
 
 Run from the repository root with Git, Python 3.10+, Make and stable Rust with Clippy and rustfmt. The scripts/cargo wrapper handles rustup installations without Cargo on PATH. Just is optional.
 
-1. Coordinator reviews the ticket scopes with `make plan`. Start from clean committed main. Run `python3 scripts/fleet.py start 01-scope 02-fixtures` once. The local runner checks dependencies and overlapping ownership, then creates branches from a single commit. It never invokes a model.
-2. In separate terminals run `cd .worktrees/01-scope && codex` and `cd .worktrees/02-fixtures && agy --sandbox`. Give each the prompt below. Assign additional swarm workers read-only review duties or new disjoint worktrees. Keep one coordinator. Never run multiple writers in one directory.
+1. Coordinator reviews the ticket scopes with `make plan`. Start from clean committed main. Choose disjoint ready-for-agent tickets with verified dependencies. The current snapshot has no eligible tickets. Substitute their stems for TICKET_A and TICKET_B in `python3 scripts/fleet.py start TICKET_A TICKET_B` and run once. The local runner checks dependencies and overlapping ownership, then creates branches from a single commit. It never invokes a model.
+2. In separate terminals run `cd .worktrees/TICKET_A && codex` and `cd .worktrees/TICKET_B && agy --sandbox`. Give each the prompt below. Assign additional swarm workers read-only review duties or new disjoint worktrees. Keep one coordinator. Never run multiple writers in one directory.
 3. Run `make audit` in each checkout. It checks committed, staged, unstaged and untracked nonignored paths against scope. Run `make verify` in each worktree. Capture the commit and exit status. Workers leave their changes on the task branch for review.
-4. Reviewer reads the ticket and diff in a fresh session, runs the relevant tests and records failures. Coordinator integrates reviewed branches one at a time on a temporary integration branch, runs `make verify` on the combined tree and advances main only after success. Remove clean merged checkouts with `git worktree remove .worktrees/01-scope` and likewise for other tickets. Keep failed worktrees for inspection. Update ticket statuses after cleanup.
+4. Reviewer reads the ticket and diff in a fresh session, runs the relevant tests and records failures. Coordinator integrates reviewed branches one at a time on a temporary integration branch, runs `make verify` on the combined tree and advances main only after success. Remove clean merged checkouts with `git worktree remove .worktrees/TICKET_A` and likewise for other tickets. Keep failed worktrees for inspection. Update ticket statuses after cleanup.
 
 Worker prompt
 
