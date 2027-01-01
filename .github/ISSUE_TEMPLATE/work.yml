@@ -5,7 +5,9 @@ labels: ["needs-triage"]
 body:
   - type: markdown
     attributes:
-      value: This tracker is public. Use synthetic examples. Never paste memories, credentials, personal paths or sensitive logs.
+      value: |
+        This tracker is public. Use synthetic examples. Never paste memories, credentials, personal paths or sensitive logs.
+        [Report suspected vulnerabilities privately](https://github.com/Nitsh-kumar/memhush/security/advisories/new).
   - type: textarea
     id: goal
     attributes:
