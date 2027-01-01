@@ -147,4 +147,23 @@ fn killed_migration_rolls_back_and_can_retry() {
     assert_eq!(replay.fact_id, original.fact_id);
     assert_eq!(replay.revision_id, original.revision_id);
     assert_eq!(vault.fact_count(&project).unwrap(), 1);
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let next = vault
+        .save_local(&project, &ticket, "synthetic after upgrade")
+        .unwrap();
+    assert_eq!(
+        vault
+            .next_revision(&project, next.fact_id, 0)
+            .unwrap()
+            .unwrap()
+            .sequence,
+        2
+    );
+    vault.lock().unwrap();
+    let db = keyed(&dir, &key).unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        VERSION
+    );
 }
