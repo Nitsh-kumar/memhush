@@ -7,3 +7,9 @@ publish.workspace = true
 pm-core = { path = "../pm-core" }
 [lints]
 workspace = true
+
+[dev-dependencies]
+getrandom = "0.4"
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }
+tempfile = "3"
+zeroize = "1"
