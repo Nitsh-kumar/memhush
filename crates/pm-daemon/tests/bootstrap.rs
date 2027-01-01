@@ -2,7 +2,7 @@
 //! SEC-01 and SCOPE-01. Only use an isolated synthetic Keychain.
 use security_framework::os::macos::keychain::CreateOptions;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -39,20 +39,49 @@ impl Drop for Fixture {
     }
 }
 
+const MARKER: &[u8] = b"synthetic-project";
+
+fn check_private(bytes: &[u8]) {
+    assert!(
+        !bytes.windows(MARKER.len()).any(|chunk| chunk == MARKER),
+        "plaintext project path detected"
+    );
+}
+
 struct Daemon(Child);
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.0.kill();
         self.0.wait().unwrap();
+        let mut output = Vec::new();
+        self.0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_end(&mut output)
+            .unwrap();
+        self.0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_end(&mut output)
+            .unwrap();
+        if !std::thread::panicking() {
+            check_private(&output);
+        }
     }
 }
 
 fn launch(root: &Path) -> (Daemon, BufReader<UnixStream>) {
+    launch_with_chain(root, root)
+}
+
+fn launch_with_chain(root: &Path, chain: &Path) -> (Daemon, BufReader<UnixStream>) {
     let socket = root.join("test.sock");
     let mut daemon = Daemon(
         Command::new(env!("CARGO_BIN_EXE_memhush-daemon"))
             .env("MEMHUSH_SOCKET", &socket)
-            .env("MEMHUSH_KEYCHAIN", root.join("isolated.keychain"))
+            .env("MEMHUSH_KEYCHAIN", chain.join("isolated.keychain"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -131,6 +160,14 @@ fn encrypted_bootstrap_and_restart() {
     assert_eq!(result["generation"], 1);
     assert!(result["canonical_root"].eq(&json!(project.path().canonicalize().unwrap())));
     assert!(result["project_id"].is_string());
+    for name in ["memory.db", "memory.db-shm", "memory.db-wal"] {
+        let entry = dir.join(name);
+        assert_eq!(
+            entry.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        check_private(&std::fs::read(entry).unwrap());
+    }
     drop(client);
     drop(daemon);
     let (_daemon, mut client) = launch(&dir);
@@ -159,4 +196,41 @@ fn encrypted_bootstrap_and_restart() {
         call(&mut client, "admin.lock", json!({}))["result"]["locked"],
         true
     );
+}
+
+#[test]
+fn missing_and_wrong_keychains_preserve_the_original_store() {
+    let original = Fixture::new();
+    let other = Fixture::new();
+    let dir = original.0.path().canonicalize().unwrap();
+    let alternate = other.0.path().canonicalize().unwrap();
+    let init = json!({"accept_key_loss":true});
+    {
+        let (_daemon, mut client) = launch(&dir);
+        assert_eq!(call(&mut client, "admin.init", init.clone())["ok"], true);
+    }
+    let database = dir.join("memory.db");
+    let bytes = std::fs::read(&database).unwrap();
+    for wrong in [false, true] {
+        if wrong {
+            let (_daemon, mut client) = launch(&alternate);
+            assert_eq!(call(&mut client, "admin.init", init.clone())["ok"], true);
+        }
+        let (_daemon, mut client) = launch_with_chain(&dir, &alternate);
+        assert_eq!(
+            call(&mut client, "admin.unlock", json!({}))["error"]["code"],
+            "locked"
+        );
+        assert_eq!(call(&mut client, "admin.init", init.clone())["ok"], false);
+        assert_eq!(
+            call(&mut client, "memory.health", json!({}))["result"]["locked"],
+            true
+        );
+        assert!(
+            std::fs::read(&database).unwrap() == bytes,
+            "failed unlock changed database"
+        );
+    }
+    let (_daemon, mut client) = launch(&dir);
+    assert_eq!(call(&mut client, "admin.unlock", json!({}))["ok"], true);
 }
