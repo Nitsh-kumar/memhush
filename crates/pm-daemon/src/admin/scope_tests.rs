@@ -3,8 +3,21 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
+
+type Observer = Box<dyn FnMut(&'static str)>;
+thread_local! {
+    static OBSERVER: std::cell::RefCell<Option<Observer>> = std::cell::RefCell::new(None);
+}
+
+pub(crate) fn observe_request(event: &'static str) {
+    OBSERVER.with_borrow_mut(|observer| {
+        if let Some(observe) = observer {
+            observe(event);
+        }
+    });
+}
 
 #[derive(Default)]
 struct Keys(std::cell::OnceCell<DatabaseKey>);
@@ -126,7 +139,7 @@ fn populated_history_and_counts_stay_scoped_after_reopen() {
     for _ in 0..2 {
         let mut state = State::new(&dir);
         state.vault = Some(Vault::unlock(&dir, &keys).unwrap());
-        let state = Arc::new(Mutex::new(state));
+        let state = Arc::new(crate::Server::new(state));
         for (root, count) in [(&a, 1), (&b, 0)] {
             let (client, server) = UnixStream::pair().unwrap();
             let shared = Arc::clone(&state);
@@ -174,4 +187,166 @@ fn populated_history_and_counts_stay_scoped_after_reopen() {
             assert!(!bytes.windows(marker.len()).any(|chunk| chunk == marker));
         }
     }
+}
+
+fn observed_client(
+    state: &Arc<crate::Server>,
+    observe: impl FnMut(&'static str) + Send + 'static,
+) -> (BufReader<UnixStream>, std::thread::JoinHandle<()>) {
+    let (client, server) = UnixStream::pair().unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let state = Arc::clone(state);
+    let worker = std::thread::spawn(move || {
+        OBSERVER.with_borrow_mut(|slot| *slot = Some(Box::new(observe)));
+        crate::handle(&server, &state, &mut None).unwrap();
+    });
+    (BufReader::new(client), worker)
+}
+
+#[test]
+fn lock_suppresses_undelivered_history_and_cancels_a_queued_save() {
+    use std::sync::mpsc::channel;
+    const WAIT: Duration = Duration::from_secs(4);
+
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let keys = Keys::default();
+    let dir = fixture.path().canonicalize().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let fact = vault
+        .save_local(&project, &ticket, "synthetic first")
+        .unwrap()
+        .fact_id;
+    let mut state = State::new(&dir);
+    state.vault = Some(vault);
+    let state = Arc::new(crate::Server::new(state));
+
+    let (read_ready, read_waiting) = channel();
+    let (resume_read, read_resume) = channel();
+    let mut replies = 0;
+    let (mut reader, reader_worker) = observed_client(&state, move |event| {
+        if event == "before_delivery" {
+            replies += 1;
+            if replies == 2 {
+                read_ready.send(()).unwrap();
+                read_resume.recv_timeout(WAIT).unwrap();
+            }
+        }
+    });
+    let (write_ready, write_waiting) = channel();
+    let mut requests = 0;
+    let (mut writer, writer_worker) = observed_client(&state, move |event| {
+        if event == "queued" {
+            requests += 1;
+            if requests == 3 {
+                write_ready.send(()).unwrap();
+            }
+        }
+    });
+    let (lock_ready, lock_waiting) = channel();
+    let (mut admin, admin_worker) = observed_client(&state, move |event| {
+        if event == "queued" {
+            lock_ready.send(()).unwrap();
+        }
+    });
+
+    let open = |client: &mut BufReader<UnixStream>| {
+        exchange(
+            client,
+            "session.open",
+            json!({"root":root.path(),"role":"local"}),
+            None,
+        )["result"]["session"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let reader_session = open(&mut reader);
+    let writer_session = open(&mut writer);
+    let ticket = exchange(
+        &mut writer,
+        "mutation.begin",
+        json!({"method":"memory.save"}),
+        Some(&writer_session),
+    );
+    let ticket = &ticket["result"];
+    writeln!(reader.get_mut(), "{}", json!({"id":"read","v":1,"session":reader_session,"method":"memory.history","params":{"fact_id":fact.to_string()}})).unwrap();
+    read_waiting.recv_timeout(WAIT).unwrap();
+    writeln!(writer.get_mut(), "{}", json!({"id":"write","v":1,"session":writer_session,"method":"memory.save",
+        "mutation_id":ticket["mutation_id"],"generation":ticket["generation"],"expires_at":ticket["expires_at"],"params":{"text":"synthetic queued"}})).unwrap();
+    write_waiting.recv_timeout(WAIT).unwrap();
+    let mut queued = Vec::new();
+    for _ in 0..15 {
+        let (ready, waiting) = channel();
+        let (mut client, worker) = observed_client(&state, move |event| {
+            if event == "queued" {
+                ready.send(()).unwrap();
+            }
+        });
+        writeln!(
+            client.get_mut(),
+            "{}",
+            json!({"id":"health","v":1,"method":"memory.health","params":{}})
+        )
+        .unwrap();
+        waiting.recv_timeout(WAIT).unwrap();
+        queued.push((client, worker));
+    }
+    let (mut overflow, overflow_worker) = observed_client(&state, |_| {});
+    for (method, params) in [
+        ("memory.health", json!({})),
+        ("admin.lock", json!({"unexpected":true})),
+    ] {
+        assert_eq!(
+            exchange(&mut overflow, method, params, None)["error"]["code"],
+            "daemon_busy"
+        );
+    }
+    drop(overflow);
+    overflow_worker.join().unwrap();
+    writeln!(
+        admin.get_mut(),
+        "{}",
+        json!({"id":"lock","v":1,"method":"admin.lock","params":{}})
+    )
+    .unwrap();
+    lock_waiting.recv_timeout(WAIT).unwrap();
+    resume_read.send(()).unwrap();
+
+    let receive = |client: &mut BufReader<UnixStream>| {
+        let mut line = String::new();
+        client.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    assert_eq!(receive(&mut reader), crate::failure("read", "locked"));
+    assert_eq!(receive(&mut writer), crate::failure("write", "locked"));
+    assert_eq!(
+        receive(&mut admin),
+        json!({"v":1,"id":"lock","ok":true,"result":{"locked":true}})
+    );
+    for (mut client, worker) in queued {
+        assert_eq!(receive(&mut client), crate::failure("health", "locked"));
+        drop(client);
+        worker.join().unwrap();
+    }
+    for (client, worker) in [
+        (reader, reader_worker),
+        (writer, writer_worker),
+        (admin, admin_worker),
+    ] {
+        drop(client);
+        worker.join().unwrap();
+    }
+    assert!(!dir.join("memory.db-wal").exists());
+    assert!(!dir.join("memory.db-shm").exists());
+    let vault = Vault::unlock(&dir, &keys).unwrap();
+    assert_eq!(vault.fact_count(&project).unwrap(), 1);
 }

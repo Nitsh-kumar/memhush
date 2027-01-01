@@ -1,6 +1,8 @@
 //! Per-account daemon. Every launch starts locked.
 mod admin;
+mod admission;
 use admin::State;
+use admission::Admission;
 use pm_store::StoreError;
 use std::sync::{Arc, Mutex};
 mod endpoint;
@@ -16,6 +18,20 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 const FRAME_LIMIT: usize = 64 * 1024;
 const MAX_CLIENTS: usize = 32;
 
+struct Server {
+    state: Mutex<State>,
+    admission: Admission,
+}
+
+impl Server {
+    fn new(state: State) -> Self {
+        Self {
+            state: Mutex::new(state),
+            admission: Admission::default(),
+        }
+    }
+}
+
 fn main() -> std::io::Result<()> {
     let path = std::env::var_os("MEMHUSH_SOCKET").ok_or_else(|| {
         std::io::Error::new(
@@ -27,18 +43,18 @@ fn main() -> std::io::Result<()> {
     let dir = std::path::Path::new(&path)
         .parent()
         .ok_or(std::io::ErrorKind::InvalidInput)?;
-    let state = Arc::new(Mutex::new(State::new(dir)));
+    let server = Arc::new(Server::new(State::new(dir)));
     let mut clients: Vec<std::thread::JoinHandle<()>> = Vec::new();
     for stream in listener.incoming() {
         let stream = stream?;
         clients.retain(|client| !client.is_finished());
         if clients.len() < MAX_CLIENTS {
-            let state = Arc::clone(&state);
+            let server = Arc::clone(&server);
             clients.push(std::thread::Builder::new().spawn(move || {
                 let mut session = None;
-                let _ = handle(&stream, &state, &mut session);
+                let _ = handle(&stream, &server, &mut session);
                 if let Some(id) = session
-                    && let Ok(mut guard) = state.lock()
+                    && let Ok(mut guard) = server.state.lock()
                 {
                     guard.disconnect(id);
                 }
@@ -50,7 +66,7 @@ fn main() -> std::io::Result<()> {
 
 fn handle(
     mut stream: &UnixStream,
-    state: &Mutex<State>,
+    server: &Server,
     session: &mut Option<pm_core::Id>,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
@@ -81,22 +97,58 @@ fn handle(
                 break;
             }
         }
-        // Serialize delivery with lock acknowledgement.
-        let Ok(mut guard) = state.lock() else {
-            return Ok(());
+        let request = match parse_request(&line) {
+            Ok(request) => request,
+            Err(Some(reply)) => {
+                if !deliver(&mut stream, &reply)? {
+                    return Ok(());
+                }
+                continue;
+            }
+            Err(None) => return Ok(()),
         };
-        let Some(reply) = response(&line, &mut guard, session) else {
-            return Ok(());
+        let locking = request.is_local_lock(*session);
+        let permit = match server.admission.enter(locking) {
+            Ok(permit) => permit,
+            Err(error) => {
+                let reply = failure(&request.id, error_code(&error));
+                if !deliver(&mut stream, &reply)? {
+                    return Ok(());
+                }
+                continue;
+            }
         };
-        let frame = format!("{reply}\n");
-        if frame.len() > FRAME_LIMIT {
-            // The opaque ID cannot be truncated or replaced.
-            return Ok(());
-        }
+        let reply = {
+            let Ok(mut state) = server.state.lock() else {
+                return Ok(());
+            };
+            response(&request, &mut state, session)
+        };
+        #[cfg(test)]
+        admin::observe_request("before_delivery");
         #[cfg(all(test, target_os = "macos"))]
         crash::before_delivery(&reply);
-        stream.write_all(frame.as_bytes())?;
+        // A save which committed before lock keeps its acknowledgment. Lock
+        // cannot acquire the active slot until that delivery ends.
+        let reply = if permit.start_delivery() || request.method == "memory.save" {
+            reply
+        } else {
+            failure(&request.id, "locked")
+        };
+        if !deliver(&mut stream, &reply)? {
+            return Ok(());
+        }
     }
+}
+
+fn deliver(stream: &mut &UnixStream, reply: &Value) -> std::io::Result<bool> {
+    let frame = format!("{reply}\n");
+    if frame.len() > FRAME_LIMIT {
+        // The opaque ID cannot be truncated or replaced.
+        return Ok(false);
+    }
+    stream.write_all(frame.as_bytes())?;
+    Ok(true)
 }
 
 #[derive(serde::Deserialize)]
@@ -115,6 +167,21 @@ struct Request {
     expires_at: Option<String>,
     #[serde(deserialize_with = "parameters")]
     params: Value,
+}
+
+impl Request {
+    fn is_local_lock(&self, bound: Option<pm_core::Id>) -> bool {
+        self.method == "admin.lock"
+            && bound.is_none()
+            && self.session.is_none()
+            && self.mutation_id.is_none()
+            && self.generation.is_none()
+            && self.expires_at.is_none()
+            && self
+                .params
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty)
+    }
 }
 
 fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
@@ -149,39 +216,46 @@ fn failure(id: &str, code: &str) -> Value {
     json!({"v":1,"id":id,"ok":false,"error":{"code":code}})
 }
 
-fn response(line: &[u8], state: &mut State, session: &mut Option<pm_core::Id>) -> Option<Value> {
+fn parse_request(line: &[u8]) -> Result<Request, Option<Value>> {
     // Serde also accepts positional arrays for structs. The wire format requires an object.
     if !line.trim_ascii_start().starts_with(b"{") {
-        return None;
+        return Err(None);
     }
     let Ok(request) = serde_json::from_slice::<Request>(line) else {
         // Recover only the correlation ID. Never execute a partially parsed request.
-        let envelope = serde_json::from_slice::<Value>(line).ok()?;
-        return Some(failure(envelope["id"].as_str()?, "invalid"));
+        let reply = serde_json::from_slice::<Value>(line)
+            .ok()
+            .and_then(|envelope| envelope["id"].as_str().map(|id| failure(id, "invalid")));
+        return Err(reply);
     };
     let id = request.id.as_str();
     if id.is_empty() || id.len() > ID_LIMIT {
-        return Some(failure(id, "invalid"));
+        return Err(Some(failure(id, "invalid")));
     }
     if request.v != 1 {
-        return Some(failure(id, "unsupported_version"));
+        return Err(Some(failure(id, "unsupported_version")));
     }
-    Some(match state.dispatch(&request, session) {
-        Ok(result) => json!({"v":1,"id":id,"ok":true,"result":result}),
-        Err(error) => {
-            let code = match error {
-                StoreError::Conflict => "conflict",
-                StoreError::ExpiredMutation => "expired_mutation",
-                StoreError::Busy => "daemon_busy",
-                StoreError::StaleGeneration => "stale_generation",
-                StoreError::Forbidden => "forbidden",
-                StoreError::Locked => "locked",
-                StoreError::Invalid => "invalid",
-                StoreError::NotFound => "not_found",
-            };
-            failure(id, code)
-        }
-    })
+    Ok(request)
+}
+
+fn response(request: &Request, state: &mut State, session: &mut Option<pm_core::Id>) -> Value {
+    match state.dispatch(request, session) {
+        Ok(result) => json!({"v":1,"id":request.id,"ok":true,"result":result}),
+        Err(error) => failure(&request.id, error_code(&error)),
+    }
+}
+
+fn error_code(error: &StoreError) -> &'static str {
+    match error {
+        StoreError::Conflict => "conflict",
+        StoreError::ExpiredMutation => "expired_mutation",
+        StoreError::Busy => "daemon_busy",
+        StoreError::StaleGeneration => "stale_generation",
+        StoreError::Forbidden => "forbidden",
+        StoreError::Locked => "locked",
+        StoreError::Invalid => "invalid",
+        StoreError::NotFound => "not_found",
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

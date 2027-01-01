@@ -208,3 +208,5 @@ impl State {
 
 #[cfg(test)]
 mod scope_tests;
+#[cfg(test)]
+pub(crate) use scope_tests::observe_request;
