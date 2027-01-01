@@ -148,3 +148,53 @@ class SocketBoundary(unittest.TestCase):
         self.path = private / "test.sock"
         self.denied()
         self.assertFalse(self.path.exists())
+
+    def test_multiple_frames_on_one_connection(self):
+        self.healthy(self.launch())
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(2)
+            client.connect(str(self.path))
+            frames = [
+                json.dumps({"v": 1, "id": name, "method": "memory.health", "params": {}}).encode()
+                for name in ("one", "two")
+            ]
+            client.sendall(b"\n".join(frames) + b"\n")
+            with client.makefile() as replies:
+                for name in ("one", "two"):
+                    self.assertEqual(json.loads(replies.readline()), {
+                        "v": 1, "id": name, "ok": True, "result": {"v": 1, "locked": True}
+                    })
+
+    def test_partial_frame_does_not_block_another_client(self):
+        process = self.launch()
+        self.healthy(process)
+        with socket.socket(socket.AF_UNIX) as stalled:
+            stalled.connect(str(self.path))
+            stalled.sendall(b'{')
+            self.healthy(process)
+
+    def exchange_bytes(self, frame):
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(2)
+            client.connect(str(self.path))
+            client.sendall(frame)
+            client.shutdown(socket.SHUT_WR)
+            with client.makefile("rb") as replies:
+                return replies.read()
+
+    def test_frame_boundary_and_invalid_encodings(self):
+        self.healthy(self.launch())
+        health = b'{"v":1,"id":"edge","method":"memory.health","params":{}}'
+        valid = health.ljust(65535) + b"\n"
+        self.assertEqual(json.loads(self.exchange_bytes(valid)), {
+            "v": 1, "id": "edge", "ok": True, "result": {"v": 1, "locked": True}
+        })
+        for bad in (b" " + valid, health, b"\xff\n", b"{\n"):
+            self.assertEqual(self.exchange_bytes(bad), b"")
+
+    def test_response_cannot_exceed_frame_budget(self):
+        self.healthy(self.launch())
+        health = b'{"v":1,"id":"","method":"memory.health","params":{}}\n'
+        frame = health.replace(b'""', b'"' + b"x" * (65536 - len(health)) + b'"')
+        self.assertEqual(len(frame), 65536)
+        self.assertLessEqual(len(self.exchange_bytes(frame)), 65536)
