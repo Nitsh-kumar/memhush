@@ -2,6 +2,10 @@
 //! Until the spike lands, only an in-memory test store exists. No plaintext
 //! fallback is permitted anywhere in this crate.
 
+mod keys;
+#[cfg(target_os = "macos")]
+pub use keys::MacKeychain;
+pub use keys::{DatabaseKey, KeyProvider};
 mod registry;
 pub use registry::ProjectRegistry;
 

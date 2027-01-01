@@ -10,9 +10,13 @@
 | --- | --- | --- |
 | D1 | Confirmed | Users decide how to connect agents, including cloud-backed hosts. Default-off grants by host, project and operation are the proposed implementation |
 | D2 | Confirmed | Encrypt stored memories from v1. This supersedes the original v1.1 deferral |
-| D3 | Proposed | Validate SQLCipher, Keychain and one SQLite WAL in M1. No plaintext fallback |
+| D3 | Approved for implementation | Use SQLCipher, macOS Keychain and one FULL-sync SQLite WAL. No plaintext fallback |
 | D4 | V1 baseline | Defer CAP-01 and all raw capture. Future proposals must justify the benefit and define inspection, deletion, consent and retention |
 | D5 | V1 baseline | No key recovery. Warn before initialization. Verify unrecoverable loss on disposable data before beta. Reconsider if recovery is a launch requirement |
+
+### D3 decision record · 2027-01-01
+
+The founder approved D3 for M1 after independent review of the synthetic restart, FTS5, WAL and wrong-key checks. A single transactional journal avoids coordinating replay and deletion across two logs. A second application journal was considered and deferred. Revisit if independent rebuild becomes a requirement or supported builds cannot preserve encryption and durability. This affects SEC-01, SCOPE-01, RUN-01, LOCK-01, FACT-01, LIFE-01 and FIND-01. Approval does not waive Keychain, migration, isolation, failure or platform tests.
 
 ## V1 register
 
