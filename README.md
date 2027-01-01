@@ -11,6 +11,17 @@ Read first: `docs/requirements.md` (register), `docs/architecture.md`
 
 M1 development build for synthetic data only. The daemon starts locked and supports encrypted initialization, explicit unlock, project registration and lock. macOS tests use disposable Keychains. The SQLCipher experiment covers FTS5 and WAL recovery. Fact operations, search and host integration remain unfinished. See the [local readiness report](docs/evidence/v1-readiness.md).
 
+## Local M1 commands
+
+Use only a synthetic test setup. The daemon needs a physical absolute `MEMHUSH_SOCKET` in an owner-only 0700 directory outside checkouts. For encrypted operations on macOS, set `MEMHUSH_KEYCHAIN` on the daemon to the absolute path of a dedicated disposable Keychain. Never use personal entries. The CLI needs only the socket setting.
+
+- `memhush doctor` checks the private socket and protocol. `memhush status` reports daemon lock state.
+- `memhush init` requires confirmation. Losing the only key makes the store unrecoverable. Agent integrations start disabled. A shell under the same account can administer the store.
+- `memhush unlock` opens the encrypted store. `memhush register ROOT` previews the resolved project directory before confirmation. This grants no agent access.
+- `memhush lock` closes the store. Every restart starts locked.
+
+If a request is unconfirmed, check the current state before taking further action. See the [test harness and interrupted initialization guidance](docs/harness.md).
+
 ## Build and test
 
 Run `make verify` for all local gates. Run `make plan` to inspect tasks. See [the agent harness](docs/harness.md) for Codex and Antigravity worktrees, test commands and review handoffs.
