@@ -2,6 +2,7 @@
 set -eu
 ./scripts/cargo build --quiet --locked -p pm-daemon
 dir=$(mktemp -d /tmp/memhush.XXXXXXXX)
+dir=$(cd "$dir" && pwd -P)
 export MEMHUSH_SOCKET="$dir/test.sock"
 "${CARGO_TARGET_DIR:-target}/debug/memhush-daemon" &
 pid=$!

@@ -1,0 +1,106 @@
+"""SEC-01 checks against a real daemon with a synthetic private directory."""
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import subprocess
+import tempfile
+import time
+import unittest
+
+
+class SocketBoundary(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.path = self.root / "test.sock"
+        self.binary = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug/memhush-daemon"
+
+    def launch(self):
+        process = subprocess.Popen(
+            [self.binary], env={**os.environ, "MEMHUSH_SOCKET": str(self.path)},
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, umask=0o022,
+        )
+        self.addCleanup(self.stop, process)
+        return process
+
+    def stop(self, process):
+        if process.poll() is None:
+            process.kill()
+        for stream in process.communicate(timeout=3):
+            self.assertNotIn(os.fsencode(self.root), stream)
+
+    def healthy(self, process):
+        for _ in range(150):
+            self.assertIsNone(process.poll(), "daemon exited before health check")
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(2)
+                try:
+                    client.connect(str(self.path))
+                except (FileNotFoundError, ConnectionRefusedError):
+                    time.sleep(0.02)
+                    continue
+                client.sendall(b'{"v":1,"id":"probe","method":"memory.health","params":{}}\n')
+                with client.makefile() as replies:
+                    self.assertEqual(json.loads(replies.readline()), {
+                        "v": 1, "id": "probe", "ok": True, "result": {"v": 1, "locked": True}
+                    })
+                return
+        self.fail("daemon never became ready")
+
+    def test_socket_is_owner_only(self):
+        self.healthy(self.launch())
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+
+    def denied(self):
+        process = self.launch()
+        self.assertNotEqual(process.wait(timeout=2), 0)
+
+    def test_rejects_permissive_directory(self):
+        self.root.chmod(0o755)
+        self.denied()
+        self.assertFalse(self.path.exists())
+
+    def test_rejects_symlinked_directory(self):
+        (self.root / "alias").symlink_to(self.root)
+        self.path = self.root / "alias" / "test.sock"
+        self.denied()
+        self.assertFalse(self.path.exists())
+
+    def test_exclusive_instance_and_restart_after_kill(self):
+        first = self.launch()
+        self.healthy(first)
+        self.denied()
+        self.healthy(first)
+        first.kill()
+        first.wait(timeout=3)
+        self.healthy(self.launch())
+
+    def test_existing_regular_file_is_preserved(self):
+        self.path.write_bytes(b"synthetic")
+        self.path.chmod(0o600)
+        self.denied()
+        self.assertEqual(self.path.read_bytes(), b"synthetic")
+
+    def test_does_not_replace_symlink_or_unsafe_socket(self):
+        target = self.root / "other.sock"
+        with socket.socket(socket.AF_UNIX) as other:
+            other.bind(str(target))
+        target.chmod(0o600)
+        self.path.symlink_to(target)
+        self.denied()
+        self.assertTrue(self.path.is_symlink())
+        self.path.unlink()
+        target.rename(self.path)
+        self.path.chmod(0o666)
+        self.denied()
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o666)
+
+    def test_exclusive_lock_covers_other_socket_names(self):
+        first = self.launch()
+        self.healthy(first)
+        self.path = self.root / "second.sock"
+        self.denied()
+        self.assertFalse(self.path.exists())

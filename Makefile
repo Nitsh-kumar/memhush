@@ -14,6 +14,7 @@ integration:
 	./scripts/cargo test --locked --workspace --all-features --test '*'
 smoke:
 	./scripts/smoke.sh
+	python3 -m unittest discover -s scripts/tests -p test_socket.py -v
 plan:
 	python3 scripts/fleet.py plan
 audit:

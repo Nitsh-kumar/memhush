@@ -1,7 +1,8 @@
 //! Health-only harness fixture. No storage or administrative operations.
+mod endpoint;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 
 fn main() -> std::io::Result<()> {
     let path = std::env::var_os("MEMHUSH_SOCKET").ok_or_else(|| {
@@ -10,7 +11,7 @@ fn main() -> std::io::Result<()> {
             "set MEMHUSH_SOCKET in a private directory",
         )
     })?;
-    let listener = UnixListener::bind(path)?;
+    let (_instance, listener) = endpoint::bind(std::path::Path::new(&path))?;
     for stream in listener.incoming() {
         handle(stream?);
     }
