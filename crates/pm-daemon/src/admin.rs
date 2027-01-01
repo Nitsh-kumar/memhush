@@ -1,3 +1,4 @@
+mod history;
 use pm_core::{Id, Project};
 use pm_store::{DatabaseKey, KeyProvider, StoreError, Vault};
 use serde_json::{Value, json};
@@ -76,7 +77,10 @@ impl State {
         if method == "memory.health" && request.session.is_none() {
             return self.bootstrap(method, params);
         }
-        if bound.is_some() || request.session.is_some() || method == "memory.status" {
+        if bound.is_some()
+            || request.session.is_some()
+            || matches!(method, "memory.status" | "memory.history")
+        {
             let vault = self.vault.as_ref().ok_or(StoreError::Locked)?;
             let id = bound.ok_or(StoreError::Forbidden)?;
             let session = self.sessions.get(&id).ok_or(StoreError::Forbidden)?;
@@ -92,6 +96,7 @@ impl State {
                 return Err(StoreError::Forbidden);
             }
             return match method {
+                "memory.history" => history::page(vault, project, request),
                 "memory.status" if params == &json!({}) => Ok(json!({
                     "fact_count":vault.fact_count(project)?,
                     "generation":project.generation,
@@ -167,3 +172,6 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+mod scope_tests;

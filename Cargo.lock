@@ -251,6 +251,7 @@ version = "0.1.0"
 dependencies = [
  "pm-core",
  "pm-store",
+ "rusqlite",
  "rustix",
  "security-framework",
  "serde",
