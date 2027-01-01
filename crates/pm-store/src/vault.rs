@@ -135,6 +135,22 @@ impl Vault {
                 .map_err(|_| StoreError::Locked)?;
             tx.commit().map_err(|_| StoreError::Locked)?;
         }
+        // A composite or partial index cannot establish one identity per root.
+        let unique: u32 = db
+            .query_row(
+                "SELECT count(DISTINCT col.name)
+             FROM pragma_index_list('projects') AS idx
+             JOIN pragma_index_info(idx.name) AS col
+             WHERE idx.[unique] = 1 AND idx.partial = 0
+               AND col.name IN ('root', 'id')
+               AND (SELECT count(*) FROM pragma_index_info(idx.name)) = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| StoreError::Locked)?;
+        if unique != 2 {
+            return Err(StoreError::Locked);
+        }
         db.prepare("SELECT id, root, generation FROM projects LIMIT 0")
             .map_err(|_| StoreError::Locked)?;
         Ok(Self { db })

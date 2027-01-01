@@ -211,3 +211,23 @@ fn incompatible_schema_is_rejected_without_changing_database() {
         );
     }
 }
+
+#[test]
+fn ambiguous_encrypted_registry_never_opens() {
+    let (_dir, path, keys) = fixture();
+    legacy_database(&path, &keys, 2);
+    let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
+    db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+        .unwrap();
+    db.execute_batch(
+        "CREATE TABLE projects(id BLOB PRIMARY KEY, root TEXT, generation INTEGER);
+      INSERT INTO projects VALUES(randomblob(16), '/synthetic/ambiguous', 1);
+      INSERT INTO projects VALUES(randomblob(16), '/synthetic/ambiguous', 2);",
+    )
+    .unwrap();
+    db.close().unwrap();
+    assert!(matches!(
+        Vault::unlock(&path, &keys),
+        Err(StoreError::Locked)
+    ));
+}
