@@ -1,6 +1,9 @@
 //! Pure domain types for Memhush. IDs use OS randomness.
 //! See docs/protocol.md for the daemon contract these types serve.
 
+mod scope;
+pub use scope::ProjectRoots;
+
 use std::collections::BTreeSet;
 use std::fmt;
 

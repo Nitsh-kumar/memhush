@@ -52,3 +52,10 @@ fn same_named_registered_roots_get_independent_v4_uuids() {
         assert_eq!(registry.resolve(&root).unwrap(), &project);
     }
 }
+
+#[test]
+fn relative_paths_cannot_select_the_daemons_working_directory() {
+    let mut registry = ProjectRegistry::default();
+    assert!(registry.register(std::path::Path::new("."), true).is_err());
+    assert!(registry.resolve(std::path::Path::new(".")).is_err());
+}
