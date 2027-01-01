@@ -519,3 +519,48 @@ fn local_sessions_are_bound_to_connection_project_and_unlock() {
     assert_eq!(reopened["result"]["generation"], 1);
     assert_ne!(reopened["result"]["session"], sid);
 }
+
+#[test]
+fn nested_registration_invalidates_an_open_parent_binding() {
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let (_daemon, mut admin) = launch(&dir);
+    let project = tempfile::tempdir().unwrap();
+    let child = project.path().join("app");
+    std::fs::create_dir(&child).unwrap();
+    assert_eq!(
+        call(&mut admin, "admin.init", json!({"accept_key_loss":true}))["ok"],
+        true
+    );
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    assert_eq!(
+        call(
+            &mut admin,
+            "admin.register",
+            json!({"root":project.path(),"confirmed":true})
+        )["ok"],
+        true
+    );
+    let mut local = BufReader::new(UnixStream::connect(dir.join("test.sock")).unwrap());
+    local
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let opened = call(
+        &mut local,
+        "session.open",
+        json!({"root":child,"role":"local"}),
+    );
+    let sid = opened["result"]["session"].as_str().unwrap();
+    let mut status = || scoped(&mut local, "memory.status", json!({}), Some(sid));
+    assert_eq!(status()["ok"], true);
+    assert_eq!(
+        call(
+            &mut admin,
+            "admin.register",
+            json!({"root":child,"confirmed":true})
+        )["ok"],
+        true
+    );
+    assert_eq!(status()["error"]["code"], "forbidden");
+}

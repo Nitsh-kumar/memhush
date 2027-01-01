@@ -42,10 +42,15 @@ impl KeyProvider for LocalKeys {
     }
 }
 
+struct Session {
+    directory: PathBuf,
+    project: Project,
+}
+
 pub struct State {
     dir: PathBuf,
     vault: Option<Vault>,
-    sessions: HashMap<Id, Project>,
+    sessions: HashMap<Id, Session>,
 }
 
 impl State {
@@ -74,8 +79,16 @@ impl State {
         if bound.is_some() || request.session.is_some() || method == "memory.status" {
             let vault = self.vault.as_ref().ok_or(StoreError::Locked)?;
             let id = bound.ok_or(StoreError::Forbidden)?;
-            let project = self.sessions.get(&id).ok_or(StoreError::Forbidden)?;
+            let session = self.sessions.get(&id).ok_or(StoreError::Forbidden)?;
             if request.session.as_deref() != Some(id.to_string().as_str()) {
+                return Err(StoreError::Forbidden);
+            }
+            let project = &session.project;
+            if !vault
+                .resolve(&session.directory)
+                .is_ok_and(|current| current == *project)
+            {
+                self.sessions.remove(&id);
                 return Err(StoreError::Forbidden);
             }
             return match method {
@@ -99,7 +112,13 @@ impl State {
             let project = vault.resolve(Path::new(root))?;
             let id = Id::new();
             let result = json!({"session":id.to_string(),"generation":project.generation});
-            self.sessions.insert(id, project);
+            self.sessions.insert(
+                id,
+                Session {
+                    directory: PathBuf::from(root),
+                    project,
+                },
+            );
             *bound = Some(id);
             return Ok(result);
         }
