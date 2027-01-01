@@ -797,6 +797,14 @@ fn receipt_failure_rolls_back_and_invalid_tickets_never_write() {
     let mut vault = Vault::unlock(&path, &keys).unwrap();
     let receipt = vault.save_local(&project, ticket, text).unwrap();
     assert_eq!(vault.fact_count(&project).unwrap(), 1);
+    assert_eq!(
+        vault
+            .next_revision(&project, receipt.fact_id, 0)
+            .unwrap()
+            .unwrap()
+            .sequence,
+        1
+    );
     let retry = vault.save_local(&project, ticket, text).unwrap();
     assert_eq!(receipt.fact_id, retry.fact_id);
     assert_eq!(receipt.revision_id, retry.revision_id);
