@@ -1,0 +1,1 @@
+Use needs-triage for new requests, needs-info for missing detail, ready-for-agent for scoped work, ready-for-human for human judgment and wontfix for declined work. The additional GitHub states are backlog, blocked, in-progress and in-review. Close completed issues with evidence. The coordinator sets verified on local dispatch snapshots after review and repeatable checks.

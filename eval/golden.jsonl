@@ -1,0 +1,30 @@
+{"id": "pos-01", "query": "What did we choose for buffering?", "expect": "fact-01", "fact_text": "Use SQLite for the offline queue", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-02", "query": "Which database for accounts?", "expect": "fact-02", "fact_text": "Use Postgres for user accounts", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-03", "query": "Where should we deploy?", "expect": "fact-03", "fact_text": "Deploy on Fly.io, not AWS", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-04", "query": "What language for the daemon?", "expect": "fact-04", "fact_text": "Rust for the daemon, not Go", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-05", "query": "How do we protect data on disk?", "expect": "fact-05", "fact_text": "Encrypt at rest with SQLCipher", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-06", "query": "How long do we keep raw events?", "expect": "fact-06", "fact_text": "Keep raw events for seven days", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-07", "query": "Do we send analytics?", "expect": "fact-07", "fact_text": "No telemetry, ever", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-08", "query": "Which platform first?", "expect": "fact-08", "fact_text": "Apple Silicon first, Linux second", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-09", "query": "Which embedding model?", "expect": "fact-09", "fact_text": "Embed locally with bge-small", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-10", "query": "When do we add HNSW?", "expect": "fact-10", "fact_text": "Flat int8 scan before HNSW", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-11", "query": "Who writes the store?", "expect": "fact-11", "fact_text": "Daemon is single-writer", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-12", "query": "How slow may a hook be?", "expect": "fact-12", "fact_text": "Hooks exit in 50 ms", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-13", "query": "What happens for an unknown project?", "expect": "fact-13", "fact_text": "Fail closed on unknown projects", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-14", "query": "Whose correction wins?", "expect": "fact-14", "fact_text": "User corrections outrank agents", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-15", "query": "Who can pin a fact?", "expect": "fact-15", "fact_text": "Pinned facts only from the user", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-16", "query": "What if the key is missing?", "expect": "fact-16", "fact_text": "No plaintext fallback", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-17", "query": "What happens when the daemon is down?", "expect": "fact-17", "fact_text": "Drop events if the daemon is down", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-18", "query": "Are integrations on by default?", "expect": "fact-18", "fact_text": "Consent off by default", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-19", "query": "Event retention?", "expect": "fact-19", "fact_text": "Seven-day retention for events", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "pos-20", "query": "How do we avoid re-embedding?", "expect": "fact-20", "fact_text": "Embeddings cached by text hash", "distractors": ["Use MySQL for everything", "Ship telemetry by default"]}
+{"id": "neg-01", "query": "Unrelated question 1: best pasta recipe?", "expect": null, "fact_text": null, "distractors": ["Use SQLite for the offline queue"]}
+{"id": "neg-02", "query": "Unrelated question 2: best pasta recipe?", "expect": null, "fact_text": null, "distractors": ["Use SQLite for the offline queue"]}
+{"id": "neg-03", "query": "Unrelated question 3: best pasta recipe?", "expect": null, "fact_text": null, "distractors": ["Use SQLite for the offline queue"]}
+{"id": "neg-04", "query": "Unrelated question 4: best pasta recipe?", "expect": null, "fact_text": null, "distractors": ["Use SQLite for the offline queue"]}
+{"id": "neg-05", "query": "Unrelated question 5: best pasta recipe?", "expect": null, "fact_text": null, "distractors": ["Use SQLite for the offline queue"]}
+{"id": "neg-06", "query": "Unrelated question 6: best pasta recipe?", "expect": null, "fact_text": null, "distractors": ["Use SQLite for the offline queue"]}
+{"id": "neg-07", "query": "Unrelated question 7: best pasta recipe?", "expect": null, "fact_text": null, "distractors": ["Use SQLite for the offline queue"]}
+{"id": "neg-08", "query": "Unrelated question 8: best pasta recipe?", "expect": null, "fact_text": null, "distractors": ["Use SQLite for the offline queue"]}
+{"id": "neg-09", "query": "Unrelated question 9: best pasta recipe?", "expect": null, "fact_text": null, "distractors": ["Use SQLite for the offline queue"]}
+{"id": "neg-10", "query": "Unrelated question 10: best pasta recipe?", "expect": null, "fact_text": null, "distractors": ["Use SQLite for the offline queue"]}

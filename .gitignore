@@ -1,0 +1,14 @@
+/target/
+/.worktrees/
+/.runs/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.db
+*.db-*
+*.sqlite*
+*.sock
+*.key
+*.pem
+__pycache__/

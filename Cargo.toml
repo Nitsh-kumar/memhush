@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/pm-core", "crates/pm-store", "crates/pm-embed", "crates/pm-daemon", "crates/pm-mcp", "crates/pm-hook", "crates/pm-cli"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

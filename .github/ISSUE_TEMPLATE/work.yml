@@ -1,0 +1,36 @@
+name: Product or engineering work
+description: Propose one reviewable change with a testable outcome.
+title: "[Work] "
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: This tracker is public. Use synthetic examples. Never paste memories, credentials, personal paths or sensitive logs.
+  - type: textarea
+    id: goal
+    attributes:
+      label: User outcome
+      description: Who benefits and what should they be able to do?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and dependencies
+      description: Include the requirement ID, one writable path for agent work, exclusions and blocking issue numbers.
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Acceptance checks
+      description: Include the successful path, one failure case and how to reproduce both.
+    validations:
+      required: true
+  - type: textarea
+    id: privacy
+    attributes:
+      label: Privacy impact
+      description: What could be stored, shared, retained or deleted?
+    validations:
+      required: true

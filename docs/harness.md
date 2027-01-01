@@ -1,0 +1,46 @@
+# Harness setup
+
+Run `make verify` for the full suite. Evaluation currently validates fixture structure only.
+
+## What is covered now
+
+- `pm-core`: bi-temporal resolution (future corrections do not change
+  today), default-deny grants, ID uniqueness.
+- `pm-store`: append + forget on the in-memory test store.
+- `pm-daemon`: `memory.health` via `scripts/smoke.sh`.
+
+## What is not covered (in order)
+
+1. SEC-01: SQLCipher + Keychain + FTS5 spike — no storage code exists yet.
+2. Protocol failure tests from `docs/protocol.md` (kill-after-commit,
+   forget-then-retry, purge generation, revoke-while-queued).
+3. FIND-01: run `eval/golden.jsonl` against lexical and hybrid search.
+4. Hook p50/p95/p99 across 1,000 invocations including startup.
+5. Cross-project leak checks (SCOPE-01) against the encrypted fixture.
+
+Fixtures must be synthetic. Never put real prompts in `eval/` or `tests/`.
+
+## Parallel workflow
+
+Run from the repository root with Git, Python 3.10+, Make and stable Rust with Clippy and rustfmt. The scripts/cargo wrapper handles rustup installations without Cargo on PATH. Just is optional.
+
+1. Coordinator reviews the ticket scopes with `make plan`. Start from clean committed main. Run `python3 scripts/fleet.py start 01-scope 02-fixtures` once. The local runner checks dependencies and overlapping ownership, then creates branches from a single commit. It never invokes a model.
+2. In separate terminals run `cd .worktrees/01-scope && codex` and `cd .worktrees/02-fixtures && agy --sandbox`. Give each the prompt below. Assign additional swarm workers read-only review duties or new disjoint worktrees. Keep one coordinator. Never run multiple writers in one directory.
+3. Run `make audit` in each checkout. It checks committed, staged, unstaged and untracked nonignored paths against scope. Run `make verify` in each worktree. Capture the commit and exit status. Workers leave their changes on the task branch for review.
+4. Reviewer reads the ticket and diff in a fresh session, runs the relevant tests and records failures. Coordinator integrates reviewed branches one at a time on a temporary integration branch, runs `make verify` on the combined tree and advances main only after success. Remove clean merged checkouts with `git worktree remove .worktrees/01-scope` and likewise for other tickets. Keep failed worktrees for inspection. Update ticket statuses after cleanup.
+
+Worker prompt
+
+> Read AGENTS.md and the ticket matching the current task branch. Stay inside Scope. Demonstrate the failing case and the fix, run make audit and make verify, then report evidence and remaining risks. Do not push or edit shared files.
+
+## Verification and skills
+
+`make verify` runs Python planner and Git worktree tests, Rust unit, integration and documentation tests, formatting, Clippy, a locked daemon health request on a temporary socket, ticket loading and evaluation input validation. CI runs the same command on macOS and Linux. A sandbox may require separate permission for the local socket. A failed or skipped gate blocks sign-off.
+
+The repo vendors six Matt Pocock skills from the local mattpocock-skills 1.3.1 distribution and five selected skills from [Lauren Tan's pstack](https://github.com/cursor/plugins/tree/6806285baa693aa11896f68bdb1b9d12d54ff779/pstack). MIT notices are in .agents/. The pstack skill names are prefixed to avoid collisions with native swarm and Matt's TDD. Use native CLI coordination where available. Cursor-specific bots, model routing and cloud automation are outside this setup. Use the local runner for a fleet of worktrees, independent of any external Fleet product.
+
+## Assignment lifetime
+
+Each launch writes the ticket, scope and launch commit once to `fleet.json` in that worktree's Git metadata directory. The assignment survives edits to either checkout's tickets and advances of main. Keep the worker on its original task branch. Changing status or dependencies affects new launches only. An active checkout reserves its original scope until removed. Missing assignments block scheduling and audit. Verify the launch commit and scope independently before migrating older workers. Never guess them from the latest ticket.
+
+Audit combines the paths changed from launch to HEAD, from HEAD to the index, from the index to disk and nonignored untracked paths. An edit in one layer cannot hide a change in another. Run from the worker root. For workers created before this runner update, invoke `python3 ../../scripts/fleet.py audit` from the original checkout under .worktrees to use the coordinator's updated runner. Worktrees share local privileges, so this is an accidental-change check, not an isolation mechanism for hostile agents.

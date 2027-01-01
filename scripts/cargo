@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+if command -v rustup >/dev/null; then
+  export PATH="$(dirname "$(rustup which --toolchain stable cargo)"):$PATH"
+fi
+exec cargo "$@"

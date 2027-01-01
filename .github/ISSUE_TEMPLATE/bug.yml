@@ -1,0 +1,26 @@
+name: Reproducible bug
+description: Report unexpected behavior with a synthetic example.
+title: "[Bug] "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: Public issue. Exclude private memories, secrets and sensitive security details.
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version and operating system
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal reproduction with synthetic data
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and observed results
+    validations:
+      required: true
