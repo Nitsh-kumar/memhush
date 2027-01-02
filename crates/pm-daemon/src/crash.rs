@@ -262,13 +262,33 @@ fn lost_erasure_reply_purge() {
     interrupt_erasure("memory.purge");
 }
 
+fn recovery_session(dir: &Path, root: &Path) -> (BufReader<UnixStream>, String, pm_core::Id) {
+    let mut client = BufReader::new(UnixStream::connect(dir.join("test.sock")).unwrap());
+    client
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let reply = call(
+        &mut client,
+        "session.open",
+        json!({"role":"local","root":root,"include_project_id":true}),
+    );
+    let session = reply["result"]["session"].as_str().unwrap().to_owned();
+    let project = reply["result"]["project_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    (client, session, project)
+}
+
 fn interrupt_erasure(method: &str) {
     let fixture = Fixture::new();
     let dir = fixture.0.path().canonicalize().unwrap();
     let root = tempfile::tempdir().unwrap();
     let (daemon, mut admin) = launch(&dir, method);
     initialize_project(&mut admin, root.path());
-    let (mut client, sid) = local_session(&dir, root.path());
+    let (mut client, sid, original) = recovery_session(&dir, root.path());
     let save = begin(&mut client, &sid, "memory.save");
     let text = "synthetic-project-before-erasure";
     let saved = submit(&mut client, &sid, &save, text);
@@ -292,7 +312,8 @@ fn interrupt_erasure(method: &str) {
         true
     );
     assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
-    let (mut client, sid) = local_session(&dir, root.path());
+    let (mut client, sid, recovered) = recovery_session(&dir, root.path());
+    assert_eq!(recovered, original);
     let status = scoped(&mut client, "memory.status", json!({}), Some(&sid));
     assert_eq!(status["result"]["fact_count"], 0);
     let generation = status["result"]["generation"].as_u64().unwrap();
