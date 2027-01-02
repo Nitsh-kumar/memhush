@@ -1,5 +1,5 @@
 # Effective and recorded revision cutoffs
-Status: ready-for-agent
+Status: verified
 Scope: crates/pm-store/src/vault/reads.rs
 Blocked by: 01-scope
 

@@ -9,7 +9,7 @@ Read first: `docs/requirements.md` (register), `docs/architecture.md`
 
 ## Status
 
-Development build for synthetic data only. The daemon starts locked and supports encrypted initialization, explicit unlock, project registration and lock. The CLI can save explicit facts in registered projects. Search, the rest of the fact lifecycle, and host integration are in development. See the [local readiness report](docs/evidence/v1-readiness.md).
+Development build for synthetic data only. The daemon starts locked and supports encrypted initialization, explicit unlock, project registration and lock. The CLI can save and correct explicit facts and show revision history in registered projects. Search, the rest of the fact lifecycle, and host integration are in development. See the [local readiness report](docs/evidence/v1-readiness.md).
 
 ## Local development commands
 
@@ -19,6 +19,8 @@ Use only a synthetic test setup. The daemon needs a physical absolute `MEMHUSH_S
 - `memhush init` requires confirmation. Losing the only key makes the store unrecoverable. Agent integrations start disabled. A shell under the same account can administer the store.
 - `memhush unlock` opens the encrypted store. `memhush register ROOT` previews the resolved project directory before confirmation. This grants no agent access.
 - Run `memhush save` inside a registered project and provide explicit UTF-8 text on standard input. The CLI returns the fact and revision IDs as JSON. Input must contain 1 to 8,192 bytes, including any trailing newline.
+- Run `memhush correct FACT_ID --effective-at UTC` with the replacement text on standard input. Use a UTC timestamp such as `2026-01-01T00:00:00.000000Z`. Even a future correction clears pin approval immediately. If the reply is lost, reuse the printed ticket, original timestamp and exact input.
+- Run `memhush history FACT_ID` to read a page of revisions. When `next_sequence` is non-null, pass that value to `--after-sequence` for the next page.
 - `memhush lock` closes the store. Every restart starts locked.
 
 If a save reply is lost, use the printed `memhush save --ticket TICKET` command from the same project with the exact original input. Keep the original ticket for that save. If the ticket has expired, check the project before deciding whether to start a new save. See the [test harness and interrupted initialization guidance](docs/harness.md).

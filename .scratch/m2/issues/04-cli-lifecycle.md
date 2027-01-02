@@ -1,5 +1,5 @@
 # Local CLI correction and history
-Status: ready-for-agent
+Status: verified
 Scope: crates/pm-cli
 Blocked by: 01-scope
 
