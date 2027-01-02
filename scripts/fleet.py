@@ -115,7 +115,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["plan", "start", "audit"])
     parser.add_argument("tickets", nargs="*")
+    parser.add_argument("--base", help="Full reviewed commit at the current integration HEAD")
     args = parser.parse_args()
+    if args.base is not None and args.action != "start":
+        parser.error("--base applies only to start")
     if args.action == "plan":
         tasks = load()
         check_dependencies(tasks, tasks)
@@ -138,11 +141,23 @@ def main():
             raise ValueError(f"Outside {scope}: {outside}")
         print("Scope OK", scope)
         return
-    if branch != "main" or not args.tickets or git("status", "--porcelain"):
-        raise ValueError("Start from clean, committed main with explicit ticket IDs")
+    if not args.tickets or git("status", "--porcelain"):
+        raise ValueError("Start from a clean checkout with explicit ticket IDs")
+    base = git("rev-parse", "HEAD")
+    if args.base is None:
+        if branch != "main":
+            raise ValueError("Start from clean, committed main or name the reviewed integration base")
+    else:
+        if args.base != base:
+            raise ValueError("The full reviewed base must match HEAD")
+        if not branch.startswith("integration/"):
+            raise ValueError("--base requires the coordinator's integration branch")
+        if subprocess.run(
+            ["git", "merge-base", "--is-ancestor", "main", base], check=False
+        ).returncode != 0:
+            raise ValueError("The integration base must include current main")
     tasks = load()
     validate(tasks, args.tickets, active_scopes())
-    base = git("rev-parse", "HEAD")
     for key in args.tickets:
         if Path(".worktrees", key).exists() or git("branch", "--list", f"task/{key}"):
             raise ValueError(f"Already exists: {key}")

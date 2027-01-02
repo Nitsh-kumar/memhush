@@ -27,7 +27,7 @@ pub struct Ticket {
     pub expires_at: String,
 }
 
-fn utc(at: OffsetDateTime) -> Result<String, StoreError> {
+pub(super) fn utc(at: OffsetDateTime) -> Result<String, StoreError> {
     at.format(format_description!(
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]Z"
     ))

@@ -37,7 +37,7 @@ The ten negative rows repeat the same pasta question with different numbers. The
 ## Local verification record
 
 Base `64e416819d8510eef0305ae18e86439d5fa271549cb7ad879715b0941f07b3b7`.
-Combined code revision `e7400ce20b8594fec88a4f7af48a7137f07c3550edd45b8ebdc6a9c5a7b50b3f` on integration/m1-readiness. Local macOS arm64 and Python 3.14.11.
+Combined code revision `2fa6673dc606e9f490ba75232dfc98671702d144625b3a96cd48dc450e3d7b0f` on integration/m1-readiness. Local macOS arm64 and Python 3.14.11.
 
 | Ticket and tested revisions | Reproduction and outcome |
 | --- | --- |
@@ -76,6 +76,7 @@ Combined code revision `e7400ce20b8594fec88a4f7af48a7137f07c3550edd45b8ebdc6a9c5
 | #5 at 04552c2 | Both reviewers reproduced the CLI save test and both daemon crash tests. The CLI preserves explicit UTF-8 input and scope. A daemon kill between commit and delivery leaves one fact, and retry with the CLI's original ticket returns the same receipt. Review found that a confirmed conflict was shown as an unconfirmed request. The follow-up separates definitive daemon errors from lost replies. |
 | #5 at e7400ce | Both reviewers reproduced the CLI distinction between an unconfirmed reply and a confirmed conflict or expired ticket. Confirmed terminal denials no longer suggest retry. Malformed replies and unknown codes produce a generic diagnostic. make verify passed with 46 Python and 60 Rust tests, zero ignored. |
 | #5 at 9cfdeb7 | Both reviewers ran the correction, vault and lock checks. A correction retains the fact ID, links the prior revision, stores exact timestamps and returns its original receipt on identical replay. An altered request conflicts and missing and foreign fact IDs have the same denial. Review found that unbound corrections skipped the common lock and session denials and that valid UTC offsets were rejected. Follow-up tests reproduce both findings. make verify passed with 46 Python and 61 Rust tests, zero ignored. |
+| #5 at ee133cc and 2fa6673 | Both reviewers reproduced unlocked-local-only correction, denial for a Save-enabled adapter, and equivalent replay for zero-offset and Z timestamps. Review found that the time parser could approximate a leap second. The fix rejects timestamps that lose precision. make verify passed with 46 Python and 62 Rust tests, zero ignored. |
 
 ### Limits and decisions
 

@@ -80,6 +80,29 @@ class Worktrees(unittest.TestCase):
         self.git("merge", "--ff-only", "-q", "task/one")
         self.fleet("audit", error="Outside one")
 
+    def test_worker_can_start_from_an_explicit_clean_integration_revision(self):
+        main = subprocess.check_output(
+            ["git", "rev-parse", "main"], cwd=self.root, text=True
+        ).strip()
+        self.git("switch", "-qc", "integration/local")
+        (self.root / "foundation").write_text("reviewed")
+        self.commit()
+        verified = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.root, text=True
+        ).strip()
+        self.fleet("start", "one", error="Start from clean")
+        self.fleet("start", "one", "--base", main, error="must match HEAD")
+        (self.root / "outside").write_text("unreviewed")
+        self.fleet("start", "one", "--base", verified, error="clean checkout")
+        (self.root / "outside").write_text("original")
+        self.fleet("start", "one", "--base", verified)
+        self.assertEqual((self.worker / "foundation").read_text(), "reviewed")
+        self.assertEqual(subprocess.check_output(
+            ["git", "rev-parse", "main"], cwd=self.root, text=True
+        ).strip(), main)
+        (self.worker / "one").write_text("isolated")
+        self.fleet("audit")
+
     def test_audit_ignores_worker_ticket_edits(self):
         self.fleet("start", "one")
         (self.worker / ".scratch/m1/issues/one.md").write_text("Status: ready-for-agent\nScope: .scratch\n")
