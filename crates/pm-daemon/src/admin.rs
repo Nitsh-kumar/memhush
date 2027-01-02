@@ -129,15 +129,7 @@ impl State {
             };
             return match method {
                 "mutation.begin" if params.as_object().is_some_and(|p| p.len() == 1) => {
-                    let method = params["method"]
-                        .as_str()
-                        .and_then(WriteMethod::from_wire)
-                        .ok_or(StoreError::Invalid)?;
-                    let ticket =
-                        vault.begin_write_checked(project, principal, method, authorize_commit)?;
-                    Ok(
-                        json!({"mutation_id":ticket.id.to_string(),"generation":ticket.generation,"expires_at":ticket.expires_at}),
-                    )
+                    mutations::begin(vault, project, principal, params, authorize_commit)
                 }
                 "memory.save" | "memory.correct" => mutations::write_revision(
                     vault,
@@ -149,6 +141,13 @@ impl State {
                 ),
                 "memory.search" | "memory.recall" => {
                     search::results(vault, project, principal, request, authorize_commit)
+                }
+                "memory.purge" => {
+                    let generation =
+                        mutations::purge(vault, project, principal, request, authorize_commit)?;
+                    let purged = project.id;
+                    self.sessions.retain(|_, s| s.project.id != purged);
+                    Ok(json!({"purged":true,"generation":generation}))
                 }
                 "memory.forget" => {
                     mutations::forget(vault, project, principal, request, authorize_commit)

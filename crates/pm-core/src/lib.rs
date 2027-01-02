@@ -89,6 +89,7 @@ pub enum WriteMethod {
     Save,
     Correct,
     Pin,
+    Purge,
     Forget,
 }
 
@@ -98,6 +99,7 @@ impl WriteMethod {
         match method {
             "memory.save" => Some(Self::Save),
             "memory.correct" => Some(Self::Correct),
+            "memory.purge" => Some(Self::Purge),
             "memory.forget" => Some(Self::Forget),
             "memory.pin" => Some(Self::Pin),
             _ => None,
@@ -109,6 +111,7 @@ impl WriteMethod {
         match self {
             Self::Save => "memory.save",
             Self::Correct => "memory.correct",
+            Self::Purge => "memory.purge",
             Self::Forget => "memory.forget",
             Self::Pin => "memory.pin",
         }

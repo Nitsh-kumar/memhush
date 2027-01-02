@@ -537,3 +537,58 @@ impl Vault {
         mutation.commit(project.id, ticket, fingerprint, None, authorize_commit)
     }
 }
+
+impl Vault {
+    /// Retain the registered root and advance its generation on explicit local purge.
+    /// The new generation is the durable confirmation after a lost reply.
+    /// # Errors
+    /// Rejects missing consent, invalid tickets, stale scopes and denied commits.
+    pub fn purge_checked<G>(
+        &mut self,
+        project: &Project,
+        principal: Principal,
+        ticket: &Ticket,
+        confirmed: bool,
+        authorize_commit: impl FnOnce() -> Result<G, StoreError>,
+    ) -> Result<u64, StoreError> {
+        if !confirmed || principal != Principal::Local {
+            return Err(StoreError::Forbidden);
+        }
+        let mutation = self.open_write(project, principal, WriteMethod::Purge, ticket)?;
+        if mutation.state.state != "pending" {
+            return Err(StoreError::ExpiredMutation);
+        }
+        let next = project
+            .generation
+            .checked_add(1)
+            .and_then(|n| i64::try_from(n).ok())
+            .ok_or(StoreError::Locked)?;
+        let tx = mutation.tx;
+        let id = project.id.as_bytes();
+        super::search::drop_index(&tx, project.id).map_err(|_| StoreError::Locked)?;
+        for statement in [
+            "DELETE FROM facts WHERE project_id=?1",
+            "DELETE FROM grants WHERE project_id=?1",
+            "DELETE FROM tickets WHERE project_id=?1",
+        ] {
+            tx.execute(statement, [id])
+                .map_err(|_| StoreError::Locked)?;
+        }
+        if tx
+            .execute(
+                "UPDATE projects SET generation=?2 WHERE id=?1",
+                params![id, next],
+            )
+            .map_err(|_| StoreError::Locked)?
+            != 1
+        {
+            return Err(StoreError::Locked);
+        }
+        let _authorization = authorize_commit()?;
+        if ticket.expires_at <= utc(OffsetDateTime::now_utc())? {
+            return Err(StoreError::ExpiredMutation);
+        }
+        tx.commit().map_err(|_| StoreError::Locked)?;
+        Ok(project.generation + 1)
+    }
+}

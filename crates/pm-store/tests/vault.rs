@@ -1675,3 +1675,129 @@ fn adapter_forget_needs_its_own_grant_and_regrant_never_revives_old_tickets() {
         })
         .unwrap();
 }
+
+#[test]
+fn purge_advances_generation_without_reusing_sequences_or_touching_another_project() {
+    use pm_core::{Host, Permission, Principal::Local, WriteMethod};
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let foreign = vault.register(other.path(), true).unwrap();
+    let host = Host::ClaudeCode;
+    for scope in [&project, &foreign] {
+        vault
+            .set_grant(scope, host, Permission::Recall, true, true)
+            .unwrap();
+        let ticket = vault.begin_local_save(scope).unwrap();
+        let saved = vault
+            .save_local(scope, &ticket, "synthetic meadow")
+            .unwrap();
+        let pin = vault
+            .begin_write_checked(scope, Local, WriteMethod::Pin, || Ok(()))
+            .unwrap();
+        vault
+            .set_pin_checked(
+                scope,
+                Local,
+                &pin,
+                &pm_store::PinChange {
+                    fact_id: saved.fact_id,
+                    revision_id: saved.revision_id,
+                    enabled: true,
+                },
+                || Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            vault
+                .search_checked(scope, "meadow", 1, || Ok(()))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    let pending = vault.begin_local_save(&project).unwrap();
+    let ticket = vault
+        .begin_write_checked(&project, Local, WriteMethod::Purge, || Ok(()))
+        .unwrap();
+    assert!(matches!(
+        vault.purge_checked(&project, Local, &ticket, true, || Err::<(), _>(
+            StoreError::Locked
+        )),
+        Err(StoreError::Locked)
+    ));
+    assert_eq!(vault.pins(&project, 1).unwrap().len(), 1);
+    assert!(
+        vault
+            .grant_allows(&project, host, Permission::Recall)
+            .unwrap()
+    );
+    assert_eq!(
+        vault
+            .purge_checked(&project, Local, &ticket, true, || Ok(()))
+            .unwrap(),
+        2
+    );
+    vault.lock().unwrap();
+    assert_purge_cleanup(&path, &keys, &project);
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let fresh = vault.resolve(root.path()).unwrap();
+    assert_eq!(fresh.id, project.id);
+    assert_eq!(fresh.generation, 2);
+    assert!(matches!(
+        vault.save_local(&fresh, &pending, "old"),
+        Err(StoreError::StaleGeneration)
+    ));
+    assert!(
+        vault
+            .grant_allows(&foreign, host, Permission::Recall)
+            .unwrap()
+    );
+    assert_eq!(vault.pins(&foreign, 1).unwrap().len(), 1);
+    assert_eq!(
+        vault
+            .search_checked(&foreign, "meadow", 1, || Ok(()))
+            .unwrap()
+            .len(),
+        1
+    );
+    let ticket = vault.begin_local_save(&fresh).unwrap();
+    let new = vault.save_local(&fresh, &ticket, "fresh").unwrap();
+    assert!(
+        vault
+            .next_revision(&fresh, new.fact_id, 0)
+            .unwrap()
+            .unwrap()
+            .sequence
+            > 2
+    );
+}
+
+fn assert_purge_cleanup(path: &std::path::Path, keys: &Keys, project: &pm_core::Project) {
+    let db = open_lifecycle_fixture(path, keys);
+    for table in ["facts", "revisions", "tickets", "grants", "pins"] {
+        assert_eq!(
+            db.query_one(
+                &format!("SELECT count(*) FROM {table} WHERE project_id=?1"),
+                [project.id.as_bytes()],
+                |r| r.get::<_, u32>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
+    let index = format!("lexical_{}*", project.id.to_string().replace('-', ""));
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM sqlite_schema WHERE name GLOB ?1",
+            [index],
+            |r| r.get::<_, u32>(0)
+        )
+        .unwrap(),
+        0
+    );
+    db.close().unwrap();
+}

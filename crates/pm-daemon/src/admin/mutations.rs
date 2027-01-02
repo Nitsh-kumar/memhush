@@ -79,3 +79,42 @@ pub(super) fn forget<G>(
     )?;
     Ok(json!({"forgotten":true}))
 }
+
+pub(super) fn purge<G>(
+    vault: &mut Vault,
+    project: &Project,
+    principal: Principal,
+    request: &crate::Request,
+    authorize_commit: impl FnOnce() -> Result<G, StoreError>,
+) -> Result<u64, StoreError> {
+    if principal != Principal::Local {
+        return Err(StoreError::Forbidden);
+    }
+    if request.params != json!({"confirmed":true}) {
+        return Err(StoreError::Invalid);
+    }
+    vault.purge_checked(
+        project,
+        principal,
+        &parse_ticket(request)?,
+        true,
+        authorize_commit,
+    )
+}
+
+pub(super) fn begin<G>(
+    vault: &mut Vault,
+    project: &Project,
+    principal: Principal,
+    params: &Value,
+    authorize_commit: impl FnOnce() -> Result<G, StoreError>,
+) -> Result<Value, StoreError> {
+    let method = params["method"]
+        .as_str()
+        .and_then(WriteMethod::from_wire)
+        .ok_or(StoreError::Invalid)?;
+    let ticket = vault.begin_write_checked(project, principal, method, authorize_commit)?;
+    Ok(
+        json!({"mutation_id":ticket.id.to_string(),"generation":ticket.generation,"expires_at":ticket.expires_at}),
+    )
+}

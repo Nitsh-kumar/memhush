@@ -126,3 +126,7 @@ pub(super) fn remove_fact(db: &Connection, project: Id, fact: Id) -> rusqlite::R
     }
     Ok(())
 }
+
+pub(super) fn drop_index(db: &Connection, project: Id) -> rusqlite::Result<()> {
+    db.execute_batch(&format!("DROP TABLE IF EXISTS {}", index(project)))
+}

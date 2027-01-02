@@ -1373,3 +1373,93 @@ fn forget_removes_history_approval_and_matches_and_blocks_old_receipts() {
     drop(client);
     worker.join().unwrap();
 }
+
+#[test]
+fn purge_requires_local_confirmation_and_invalidates_all_old_project_sessions() {
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = fixture.path().canonicalize().unwrap();
+    let keys = Keys::default();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let save = vault.begin_local_save(&project).unwrap();
+    vault
+        .save_local(&project, &save, "synthetic purge")
+        .unwrap();
+    let mut state = State::new(&dir);
+    state.vault = Some(vault);
+    let server = Arc::new(crate::Server::new(state));
+    let (mut owner, owner_worker) = observed_client(&server, |_| {});
+    let (mut reader, reader_worker) = observed_client(&server, |_| {});
+    let sid = open_session(&mut owner, root.path());
+    let old = open_session(&mut reader, root.path());
+    let method = "memory.purge";
+    let issue = exchange(
+        &mut owner,
+        "mutation.begin",
+        json!({"method":method}),
+        Some(&sid),
+    );
+    assert_eq!(issue["ok"], true);
+    let ticket = &issue["result"];
+    for bad in [
+        json!({}),
+        json!({"confirmed":false}),
+        json!({"confirmed":true,"root":"override"}),
+    ] {
+        assert_eq!(
+            scoped_mutation(&mut owner, &sid, ticket, method, &bad)["error"]["code"],
+            "invalid"
+        );
+    }
+    assert_eq!(
+        exchange(&mut reader, "memory.status", json!({}), Some(&old))["result"]["fact_count"],
+        1
+    );
+    let confirm = json!({"confirmed":true});
+    let reply = scoped_mutation(&mut owner, &sid, ticket, method, &confirm);
+    assert_eq!(reply["result"], json!({"purged":true,"generation":2}));
+    for (client, id) in [(&mut owner, &sid), (&mut reader, &old)] {
+        assert_eq!(
+            exchange(client, "memory.status", json!({}), Some(id))["error"]["code"],
+            "forbidden"
+        );
+    }
+    let (mut fresh, fresh_worker) = observed_client(&server, |_| {});
+    let new = open_session(&mut fresh, root.path());
+    let status = exchange(&mut fresh, "memory.status", json!({}), Some(&new));
+    assert_eq!(status["result"]["generation"], 2);
+    assert_eq!(status["result"]["fact_count"], 0);
+    assert_eq!(
+        scoped_mutation(&mut fresh, &new, ticket, method, &confirm)["error"]["code"],
+        "stale_generation"
+    );
+    let mut altered = ticket.clone();
+    altered["generation"] = json!(2);
+    assert_eq!(
+        scoped_mutation(&mut fresh, &new, &altered, method, &confirm)["error"]["code"],
+        "expired_mutation"
+    );
+    bind_adapter_fixture(&server, &new, pm_core::Host::ClaudeCode);
+    assert_eq!(
+        exchange(
+            &mut fresh,
+            "mutation.begin",
+            json!({"method":method}),
+            Some(&new)
+        )["error"]["code"],
+        "forbidden"
+    );
+    for (client, worker) in [
+        (owner, owner_worker),
+        (reader, reader_worker),
+        (fresh, fresh_worker),
+    ] {
+        drop(client);
+        worker.join().unwrap();
+    }
+}
