@@ -159,21 +159,37 @@ fn is_utc_timestamp(value: &str) -> bool {
     OffsetDateTime::parse(value, &Rfc3339).is_ok_and(|instant| instant.offset().is_utc())
 }
 
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct PinReceipt {
+    fact_id: String,
+    revision_id: String,
+    enabled: bool,
+}
+
 pub(super) fn pin(
     fact_id: Id,
     revision_id: Id,
     enabled: bool,
     original: Option<&str>,
 ) -> io::Result<()> {
-    let params = json!({"fact_id":fact_id.to_string(),"revision_id":revision_id.to_string(),"enabled":enabled});
+    let expected = PinReceipt {
+        fact_id: fact_id.to_string(),
+        revision_id: revision_id.to_string(),
+        enabled,
+    };
     let retry = if enabled {
         "pin FACT_ID REVISION_ID"
     } else {
         "unpin FACT_ID REVISION_ID"
     };
-    write::<Value>(WriteMethod::Pin, &params, original, retry, |receipt| {
-        receipt == &params
-    })
+    write::<PinReceipt>(
+        WriteMethod::Pin,
+        &json!(expected),
+        original,
+        retry,
+        |receipt| receipt == &expected,
+    )
 }
 
 fn read_text() -> io::Result<String> {

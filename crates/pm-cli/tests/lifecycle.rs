@@ -384,3 +384,25 @@ fn pin_requires_two_explicit_ids_and_only_a_ticket_option() {
         );
     }
 }
+
+#[test]
+fn pin_never_confirms_a_receipt_with_duplicate_fields() {
+    let socket = SocketFixture::new();
+    let output = socket.run(&["pin", FACT, REVISION], "", |client| {
+        begin_pin(client);
+        let request = receive_pin(client, true);
+        // Write raw JSON so both conflicting keys reach the CLI.
+        writeln!(
+            client.get_mut(),
+            r#"{{"v":1,"id":{},"ok":true,"result":{{"fact_id":"{FACT}","revision_id":"{REVISION}","enabled":false,"enabled":true}}}}"#,
+            request["id"]
+        ).unwrap();
+    });
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout.len(), 0);
+    let diagnostics = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostics.contains("Request unconfirmed"));
+    assert!(diagnostics.contains(&format!(
+        "memhush pin FACT_ID REVISION_ID --ticket 7:{MUTATION}:{EXPIRES}"
+    )));
+}
