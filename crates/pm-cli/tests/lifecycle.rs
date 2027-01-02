@@ -518,3 +518,124 @@ fn retrieval_rejects_invalid_k_and_positional_queries_before_connecting() {
         assert_eq!(output.stdout.len(), 0);
     }
 }
+
+fn begin_forget(client: &mut BufReader<UnixStream>) {
+    let begin = receive(client, "mutation.begin");
+    assert_eq!(begin["params"], json!({"method":"memory.forget"}));
+    respond(
+        client,
+        &begin,
+        &json!({"mutation_id":MUTATION,"generation":7,"expires_at":EXPIRES}),
+    );
+}
+
+fn receive_forget(client: &mut BufReader<UnixStream>) -> Value {
+    let request = receive(client, "memory.forget");
+    assert_eq!(request["params"], json!({"fact_id":FACT}));
+    assert_eq!(request["generation"], 7);
+    assert_eq!(request["mutation_id"], MUTATION);
+    assert_eq!(request["expires_at"], EXPIRES);
+    request
+}
+
+#[test]
+fn forget_targets_only_the_explicit_fact_and_returns_a_boolean_receipt() {
+    let socket = SocketFixture::new();
+    let receipt = json!({"forgotten":true});
+    let output = socket.run(&["forget", FACT], TEXT, |client| {
+        begin_forget(client);
+        let request = receive_forget(client);
+        respond(client, &request, &receipt);
+    });
+    assert_result(&output, &receipt);
+}
+
+fn assert_forget_unconfirmed(output: &Output) {
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout.len(), 0);
+    let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(diagnostic.contains("Request unconfirmed"));
+    assert!(diagnostic.contains(&format!(
+        "To retry with the same fact ID, use memhush forget FACT_ID --ticket 7:{MUTATION}:{EXPIRES}"
+    )));
+    for secret in [FACT, TEXT.trim()] {
+        assert!(!diagnostic.contains(secret));
+    }
+}
+
+#[test]
+fn forget_retries_a_lost_receipt_with_the_original_ticket() {
+    let socket = SocketFixture::new();
+    let lost = socket.run(&["forget", FACT], TEXT, |client| {
+        begin_forget(client);
+        receive_forget(client);
+    });
+    assert_forget_unconfirmed(&lost);
+    let ticket = format!("7:{MUTATION}:{EXPIRES}");
+    let receipt = json!({"forgotten":true});
+    let replay = socket.run(&["forget", FACT, "--ticket", &ticket], "", |client| {
+        let request = receive_forget(client);
+        respond(client, &request, &receipt);
+    });
+    assert_result(&replay, &receipt);
+}
+
+#[test]
+fn forget_rejects_false_or_malformed_receipts_without_echoing_them() {
+    let socket = SocketFixture::new();
+    for receipt in [
+        json!({"forgotten":false}),
+        json!({"forgotten":"true"}),
+        json!({"forgotten":true,"text":TEXT,"fact_id":FACT}),
+        json!([true]),
+        json!({}),
+    ] {
+        let output = socket.run(&["forget", FACT], "", |client| {
+            begin_forget(client);
+            let request = receive_forget(client);
+            respond(client, &request, &receipt);
+        });
+        assert_forget_unconfirmed(&output);
+    }
+}
+
+#[test]
+fn forget_denial_has_no_retry_guidance_or_identifiers() {
+    let socket = SocketFixture::new();
+    for code in ["not_found", "forbidden", "expired_mutation", "conflict"] {
+        let output = socket.run(&["forget", FACT], TEXT, |client| {
+            begin_forget(client);
+            let request = receive_forget(client);
+            reject(client, &request, code);
+        });
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout.len(), 0);
+        assert_eq!(
+            output.stderr,
+            format!("Request denied ({code}).\n").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn forget_requires_an_explicit_id_and_rejects_extra_arguments() {
+    let socket = SocketFixture::new();
+    for args in [
+        vec!["forget"],
+        vec!["forget", TEXT],
+        vec!["forget", FACT, REVISION],
+        vec!["forget", FACT, "--ticket"],
+        vec!["forget", FACT, "--ticket", MUTATION, TEXT],
+    ] {
+        let output = socket.run(&args, "", |_| panic!("unexpected request"));
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout.len(), 0);
+        for secret in [FACT, REVISION, MUTATION, TEXT.trim()] {
+            assert!(
+                !std::str::from_utf8(&output.stderr)
+                    .unwrap()
+                    .contains(secret)
+            );
+        }
+    }
+}

@@ -192,6 +192,22 @@ pub(super) fn pin(
     )
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ForgetReceipt {
+    forgotten: bool,
+}
+
+pub(super) fn forget(fact: Id, original: Option<&str>) -> io::Result<()> {
+    write::<ForgetReceipt>(
+        WriteMethod::Forget,
+        &json!({"fact_id": fact.to_string()}),
+        original,
+        "forget FACT_ID",
+        |receipt| receipt.forgotten,
+    )
+}
+
 fn read_text() -> io::Result<String> {
     let mut bytes = Vec::new();
     io::stdin()
@@ -213,10 +229,10 @@ fn write<T: serde::de::DeserializeOwned + Serialize>(
     valid_receipt: impl FnOnce(&T) -> bool,
 ) -> io::Result<()> {
     let mut session = ProjectSession::open()?;
-    let retry_input = if method == WriteMethod::Pin {
-        "IDs"
-    } else {
-        "text"
+    let retry_input = match method {
+        WriteMethod::Pin => "IDs",
+        WriteMethod::Forget => "fact ID",
+        WriteMethod::Save | WriteMethod::Correct => "text",
     };
     let method = method.as_str();
     let ticket: Ticket = match original {
