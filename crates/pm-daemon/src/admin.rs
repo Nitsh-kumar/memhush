@@ -94,9 +94,10 @@ impl State {
         }
         if bound.is_some()
             || request.session.is_some()
+            || write_method.is_some()
             || matches!(
                 method,
-                "memory.status" | "memory.history" | "mutation.begin" | "memory.save"
+                "memory.status" | "memory.history" | "mutation.begin"
             )
         {
             let vault = self.vault.as_mut().ok_or(StoreError::Locked)?;

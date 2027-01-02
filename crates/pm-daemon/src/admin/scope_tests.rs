@@ -760,6 +760,13 @@ fn correction_preserves_fact_identity_and_replays_only_the_bound_request() {
     assert_eq!(receipt["pinned"], false);
     assert_eq!(&mutate("memory.correct", args)["result"], receipt);
     assert_eq!(
+        &mutate(
+            "memory.correct",
+            correction(original.fact_id, text, "2099-01-02T00:00:00.000000+00:00")
+        )["result"],
+        receipt
+    );
+    assert_eq!(
         mutate(
             "memory.correct",
             correction(original.fact_id, "synthetic altered", effective)
@@ -806,4 +813,64 @@ fn scoped_mutation(
     let reply = receive(client);
     assert_eq!(reply["id"], id);
     reply
+}
+
+#[test]
+fn correction_requires_an_unlocked_local_session() {
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let keys = Keys::default();
+    let dir = fixture.path().canonicalize().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let server = Arc::new(crate::Server::new(State::new(&dir)));
+    let (mut client, worker) = observed_client(&server, |_| {});
+    assert_eq!(
+        exchange(&mut client, "memory.correct", json!({}), None)["error"]["code"],
+        "locked"
+    );
+    let root = tempfile::tempdir().unwrap();
+    let host = pm_core::Host::ClaudeCode;
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    vault
+        .set_grant(&project, host, pm_core::Permission::Save, true, true)
+        .unwrap();
+    server.state.lock().unwrap().vault = Some(vault);
+    assert_eq!(
+        exchange(&mut client, "memory.correct", json!({}), None)["error"]["code"],
+        "forbidden"
+    );
+    let sid = open_session(&mut client, root.path());
+    let ticket = exchange(
+        &mut client,
+        "mutation.begin",
+        json!({"method":"memory.correct"}),
+        Some(&sid),
+    );
+    assert_eq!(ticket["ok"], true);
+    bind_adapter_fixture(&server, &sid, host);
+    assert_eq!(
+        exchange(
+            &mut client,
+            "mutation.begin",
+            json!({"method":"memory.correct"}),
+            Some(&sid)
+        )["error"]["code"],
+        "forbidden"
+    );
+    assert_eq!(
+        scoped_mutation(
+            &mut client,
+            &sid,
+            &ticket["result"],
+            "memory.correct",
+            &json!({"fact_id":pm_core::Id::new().to_string(),"text":"synthetic denied edit",
+            "effective_at":"2027-01-02T00:00:00.000000Z"})
+        )["error"]["code"],
+        "forbidden"
+    );
+    drop(client);
+    worker.join().unwrap();
 }

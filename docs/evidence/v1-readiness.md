@@ -1,6 +1,6 @@
 # Memhush V1 release readiness
 
-**Hold at M1.** No P0 has complete acceptance evidence. No candidate, installer, release tag or trial build exists. Use [GitHub #15](https://github.com/Nitsh-kumar/memhush/issues/15) for live status. This local record maps the [register](../requirements.md) to [protocol](../protocol.md) checks. All data must be synthetic.
+**Release hold.** M1 has local foundation evidence and M2 development has begun. P0 sign-off, the candidate, installer and seven-day trial remain pending. Use [GitHub #15](https://github.com/Nitsh-kumar/memhush/issues/15) for live status. This local record maps the [register](../requirements.md) to [protocol](../protocol.md) checks. All data must be synthetic.
 
 ## Traceability
 
@@ -37,7 +37,7 @@ The ten negative rows repeat the same pasta question with different numbers. The
 ## Local verification record
 
 Base `64e416819d8510eef0305ae18e86439d5fa271549cb7ad879715b0941f07b3b7`.
-Combined code revision `426000fc96044a07d8346d8b93a1c4207dacacc0562cba5466b16c4fbbe5bff2` on integration/m1-readiness. Local macOS arm64 and Python 3.14.11.
+Combined code revision `e7400ce20b8594fec88a4f7af48a7137f07c3550edd45b8ebdc6a9c5a7b50b3f` on integration/m1-readiness. Local macOS arm64 and Python 3.14.11.
 
 | Ticket and tested revisions | Reproduction and outcome |
 | --- | --- |
@@ -74,6 +74,8 @@ Combined code revision `426000fc96044a07d8346d8b93a1c4207dacacc0562cba5466b16c4f
 | #3 and #4 at d8a46c5 | Both reviewers reproduced schema v7's project, host and operation grants, default denial, confirmation, revocation after restart and v6 upgrade with unchanged receipts. The interrupted v5 upgrade rolls back both new tables. make verify passed with 46 Python and 55 Rust tests, zero ignored. |
 | #3 at 426000f | Both reviewers ran ./scripts/cargo test --locked -p pm-store --test vault and the daemon test queued_adapter_save_cannot_commit. A trusted fixture adapter receives a ticket, then its queued save is denied after scoped revocation. Regrant leaves that ticket expired. No fact is written and other projects, hosts and local tickets remain usable. Production enrollment, grant RPCs and delivery checks remain M3 work. make verify passed with 46 Python and 58 Rust tests, zero ignored. |
 | #5 at 04552c2 | Both reviewers reproduced the CLI save test and both daemon crash tests. The CLI preserves explicit UTF-8 input and scope. A daemon kill between commit and delivery leaves one fact, and retry with the CLI's original ticket returns the same receipt. Review found that a confirmed conflict was shown as an unconfirmed request. The follow-up separates definitive daemon errors from lost replies. |
+| #5 at e7400ce | Both reviewers reproduced the CLI distinction between an unconfirmed reply and a confirmed conflict or expired ticket. Confirmed terminal denials no longer suggest retry. Malformed replies and unknown codes produce a generic diagnostic. make verify passed with 46 Python and 60 Rust tests, zero ignored. |
+| #5 at 9cfdeb7 | Both reviewers ran the correction, vault and lock checks. A correction retains the fact ID, links the prior revision, stores exact timestamps and returns its original receipt on identical replay. An altered request conflicts and missing and foreign fact IDs have the same denial. Review found that unbound corrections skipped the common lock and session denials and that valid UTC offsets were rejected. Follow-up tests reproduce both findings. make verify passed with 46 Python and 61 Rust tests, zero ignored. |
 
 ### Limits and decisions
 

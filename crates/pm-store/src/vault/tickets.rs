@@ -34,6 +34,18 @@ fn utc(at: OffsetDateTime) -> Result<String, StoreError> {
     .map_err(|_| StoreError::Locked)
 }
 
+fn canonical_effective_at(raw: &str) -> Result<String, StoreError> {
+    let (_, fractional) = raw.split_once('.').ok_or(StoreError::Invalid)?;
+    let digits = fractional.get(..6).ok_or(StoreError::Invalid)?;
+    if !digits.bytes().all(|byte| byte.is_ascii_digit())
+        || !matches!(&fractional[6..], "Z" | "z" | "+00:00" | "-00:00")
+    {
+        return Err(StoreError::Invalid);
+    }
+    let instant = OffsetDateTime::parse(raw, &Rfc3339).map_err(|_| StoreError::Invalid)?;
+    utc(instant)
+}
+
 fn write_principal(
     db: &Connection,
     project: &Project,
@@ -182,11 +194,6 @@ impl<'a> RevisionWrite<'a> {
             ..
         } = self
         {
-            let instant =
-                OffsetDateTime::parse(effective_at, &Rfc3339).map_err(|_| StoreError::Invalid)?;
-            if !instant.offset().is_utc() || utc(instant)? != *effective_at {
-                return Err(StoreError::Invalid);
-            }
             // UUID and canonical UTC time have fixed widths. The method is
             // bound separately, and save retains its existing text fingerprint.
             fingerprint.update(fact_id.as_bytes());
@@ -359,6 +366,22 @@ impl Vault {
         write: RevisionWrite<'_>,
         authorize_commit: impl FnOnce() -> Result<G, StoreError>,
     ) -> Result<RevisionReceipt, StoreError> {
+        let canonical;
+        let write = match write {
+            RevisionWrite::Correct {
+                fact_id,
+                text,
+                effective_at,
+            } => {
+                canonical = canonical_effective_at(effective_at)?;
+                RevisionWrite::Correct {
+                    fact_id,
+                    text,
+                    effective_at: &canonical,
+                }
+            }
+            RevisionWrite::Save(_) => write,
+        };
         let fingerprint = write.fingerprint()?;
         if ticket.generation != project.generation {
             return Err(StoreError::StaleGeneration);
