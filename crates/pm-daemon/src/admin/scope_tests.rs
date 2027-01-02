@@ -1463,3 +1463,67 @@ fn purge_requires_local_confirmation_and_invalidates_all_old_project_sessions() 
         worker.join().unwrap();
     }
 }
+
+#[test]
+fn local_recovery_distinguishes_new_nested_registration_at_the_same_directory() {
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = fixture.path().canonicalize().unwrap();
+    let keys = Keys::default();
+    let root = tempfile::tempdir().unwrap();
+    let nested = tempfile::tempdir_in(root.path()).unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    let parent = vault.register(root.path(), true).unwrap();
+    let mut state = State::new(&dir);
+    state.vault = Some(vault);
+    let server = Arc::new(crate::Server::new(state));
+    let identity = || {
+        let (mut client, worker) = observed_client(&server, |_| {});
+        for invalid in [
+            json!({"root":nested.path(),"role":"local","include_project_id":"true"}),
+            json!({"root":nested.path(),"role":"local","project_id":parent.id.to_string()}),
+            json!({"root":nested.path(),"role":"adapter","include_project_id":true}),
+        ] {
+            let denied = exchange(&mut client, "session.open", invalid, None);
+            assert_eq!(denied["ok"], false);
+            assert!(denied.get("result").is_none());
+        }
+        let reply = exchange(
+            &mut client,
+            "session.open",
+            json!({"root":nested.path(),"role":"local","include_project_id":true}),
+            None,
+        );
+        drop(client);
+        worker.join().unwrap();
+        assert_eq!(reply["ok"], true);
+        reply["result"].clone()
+    };
+    let before = identity();
+    assert_eq!(before["project_id"], parent.id.to_string());
+    assert_eq!(before["generation"], 1);
+    let child = {
+        let mut state = server.state.lock().unwrap();
+        let vault = state.vault.as_mut().unwrap();
+        let child = vault.register(nested.path(), true).unwrap();
+        let ticket = vault
+            .begin_write_checked(
+                &child,
+                pm_core::Principal::Local,
+                pm_core::WriteMethod::Purge,
+                || Ok(()),
+            )
+            .unwrap();
+        vault
+            .purge_checked(&child, pm_core::Principal::Local, &ticket, true, || Ok(()))
+            .unwrap();
+        child
+    };
+    let after = identity();
+    assert_eq!(after["generation"], 2);
+    assert_eq!(after["project_id"], child.id.to_string());
+    assert_ne!(before["project_id"], after["project_id"]);
+}

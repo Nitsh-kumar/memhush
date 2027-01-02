@@ -1801,3 +1801,70 @@ fn assert_purge_cleanup(path: &std::path::Path, keys: &Keys, project: &pm_core::
     );
     db.close().unwrap();
 }
+
+#[test]
+fn reauthorizing_an_adapter_after_purge_never_restores_old_mutations() {
+    use pm_core::{Host, Id, Permission, Principal, WriteMethod};
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let old = vault.register(root.path(), true).unwrap();
+    let host = Host::ClaudeCode;
+    let adapter = Principal::Adapter {
+        host,
+        adapter_id: Id::new(),
+    };
+    let grant = |vault: &mut Vault, scope| {
+        vault
+            .set_grant(scope, host, Permission::Save, true, true)
+            .unwrap();
+    };
+    grant(&mut vault, &old);
+    let mut pending = vault.begin_save_checked(&old, adapter, || Ok(())).unwrap();
+    let mut committed = vault.begin_save_checked(&old, adapter, || Ok(())).unwrap();
+    let text = "synthetic pre-purge";
+    vault
+        .save_checked(&old, adapter, &committed, text, || Ok(()))
+        .unwrap();
+    let purge = vault
+        .begin_write_checked(&old, Principal::Local, WriteMethod::Purge, || Ok(()))
+        .unwrap();
+    vault
+        .purge_checked(&old, Principal::Local, &purge, true, || Ok(()))
+        .unwrap();
+    vault.lock().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let current = vault.resolve(root.path()).unwrap();
+    assert!(matches!(
+        vault.begin_save_checked(&current, adapter, || Ok(())),
+        Err(StoreError::Forbidden)
+    ));
+    grant(&mut vault, &current);
+    let fresh = vault
+        .begin_save_checked(&current, adapter, || Ok(()))
+        .unwrap();
+    let kept = vault
+        .save_checked(&current, adapter, &fresh, "synthetic post-purge", || Ok(()))
+        .unwrap();
+    for ticket in [&mut pending, &mut committed] {
+        assert!(matches!(
+            vault.save_checked(&current, adapter, ticket, text, || Ok(())),
+            Err(StoreError::StaleGeneration)
+        ));
+        ticket.generation = current.generation;
+        assert!(matches!(
+            vault.save_checked(&current, adapter, ticket, text, || Ok(())),
+            Err(StoreError::ExpiredMutation)
+        ));
+    }
+    assert_eq!(vault.fact_count(&current).unwrap(), 1);
+    assert_eq!(
+        vault
+            .next_revision(&current, kept.fact_id, 0)
+            .unwrap()
+            .unwrap()
+            .id,
+        kept.revision_id
+    );
+}

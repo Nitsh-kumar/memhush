@@ -190,12 +190,20 @@ impl State {
             return Err(StoreError::Forbidden);
         }
         let root = params["root"].as_str().ok_or(StoreError::Invalid)?;
-        if params.as_object().is_none_or(|p| p.len() != 2) {
+        let identify = params.get("include_project_id").is_some();
+        if (identify && params["include_project_id"] != true)
+            || params
+                .as_object()
+                .is_none_or(|p| p.len() != 2 + usize::from(identify))
+        {
             return Err(StoreError::Invalid);
         }
         let project = vault.resolve(Path::new(root))?;
         let id = Id::new();
-        let result = json!({"session":id.to_string(),"generation":project.generation});
+        let mut result = json!({"session":id.to_string(),"generation":project.generation});
+        if identify {
+            result["project_id"] = json!(project.id.to_string());
+        }
         self.sessions.insert(
             id,
             Session {

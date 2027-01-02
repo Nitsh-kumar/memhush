@@ -22,7 +22,7 @@ All requests have the common envelope above. Use an empty params object for no a
 | admin.lock | none | locked=true after lifecycle cleanup. Also valid before project registration |
 | admin.register | root, confirmed=true, optional expected_root | project_id, generation, canonical_root |
 | admin.enroll | host, trust_acknowledged=true | adapter_id bound to that host. No grants |
-| session.open | root, role set to local or adapter, adapter_id required only for adapter | session, generation. Validate enrolled adapter and canonical root. A session alone grants no data access |
+| session.open | root, role set to local or adapter, adapter_id required only for adapter. Local sessions may request include_project_id=true | session, generation. Return project_id only when requested by a local session. Validate enrolled adapter and canonical root. A session alone grants no data access |
 
 The following operations require a local session. Serialize grant changes as administrative set operations, never retry them automatically. Grant keys use the enrolled host in the session's project. Permission values are save, recall, forget and automatic_sharing. After a lost grant response, inspect current permissions before a new user decision.
 
@@ -31,7 +31,7 @@ The following operations require a local session. Serialize grant changes as adm
 | admin.grant, admin.revoke | adapter_id, permission, confirmed=true | permission, enabled |
 | admin.permissions | adapter_id | permissions array |
 
-A project write means save, correct, pin, forget or purge. For either role, mutation.begin takes method (the full project write name) and returns mutation_id, generation and expires_at. Supply those fields at the top level on the subsequent write. The deadline uses UTC RFC 3339. IDs for persisted objects are UUIDs. Session handles and transport IDs are opaque strings. Generation is a positive integer starting at 1. After a lost purge response, open a fresh local session for the same root and compare its generation with the original ticket. A higher value proves the old generation was purged. An unchanged value means purge is unconfirmed. Never infer that newer data was also removed.
+A project write means save, correct, pin, forget or purge. For either role, mutation.begin takes method (the full project write name) and returns mutation_id, generation and expires_at. Supply those fields at the top level on the subsequent write. The deadline uses UTC RFC 3339. IDs for persisted objects are UUIDs. Session handles and transport IDs are opaque strings. Generation is a positive integer starting at 1. After a lost purge response, open a fresh local session for the same root. Request include_project_id=true on both opens. A missing or changed project_id leaves the purge unconfirmed, even if a newly registered nested project has a higher generation. For matching project IDs compare the fresh generation with the original ticket. A higher value proves the old generation was purged. An unchanged value means purge is unconfirmed. Never infer that newer data was also removed.
 
 ## Operations
 
