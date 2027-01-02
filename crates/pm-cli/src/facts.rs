@@ -323,3 +323,84 @@ pub(super) fn retrieve(command: &str, k: u8) -> io::Result<()> {
     }
     print_json(&page)
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PurgeReceipt {
+    purged: bool,
+    generation: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Identified {
+    session: String,
+    generation: u64,
+    project_id: String,
+}
+
+fn identified(root: &std::path::Path) -> io::Result<(ProjectSession, Id)> {
+    let root = root.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut stream = BufReader::new(connect()?);
+    let info: Identified = request_on(
+        &mut stream,
+        json!({"method":"session.open","params":{"root":root,"role":"local","include_project_id":true}}),
+    )?;
+    if info.session.is_empty() || info.session.len() > 256 || info.generation == 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let id = info
+        .project_id
+        .parse()
+        .map_err(|()| io::ErrorKind::InvalidData)?;
+    let opened = Opened {
+        session: info.session,
+        generation: info.generation,
+    };
+    Ok((ProjectSession { stream, opened }, id))
+}
+
+pub(super) fn generation() -> io::Result<()> {
+    let (session, id) = identified(&std::env::current_dir()?)?;
+    print_json(&json!({"project_id":id.to_string(),"generation":session.opened.generation}))
+}
+
+pub(super) fn purge() -> io::Result<()> {
+    let root = std::env::current_dir()?;
+    let (mut session, project) = identified(&root)?;
+    let method = WriteMethod::Purge.as_str();
+    let ticket: Ticket =
+        session.request(json!({"method":"mutation.begin","params":{"method":method}}))?;
+    if !ticket.valid_for(&session) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let expected = ticket
+        .generation
+        .checked_add(1)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let reply:io::Result<PurgeReceipt> = session.request(json!({
+        "method":method, "params":{"confirmed":true},
+        "mutation_id":ticket.mutation_id,"generation":ticket.generation,"expires_at":ticket.expires_at
+    }));
+    match reply {
+        Ok(receipt) if receipt.purged && receipt.generation == expected => {
+            return print_json(&receipt);
+        }
+        Err(error) if denial(&error).is_some() => return Err(error),
+        _ => {}
+    }
+    drop(session);
+    if let Ok((fresh, id)) = identified(&root)
+        && id == project
+        && fresh.opened.generation > ticket.generation
+    {
+        return print_json(
+            &json!({"purged_generation":ticket.generation,"current_generation":fresh.opened.generation}),
+        );
+    }
+    eprintln!(
+        "Purge unconfirmed for project {project}, generation {}. Run memhush generation in the original project. Only a matching project ID and higher generation confirm removal of the old generation. Do not repeat purge.",
+        ticket.generation
+    );
+    Err(io::ErrorKind::InvalidData.into())
+}

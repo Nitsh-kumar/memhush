@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+const PROJECT: &str = "00000000-0000-4000-8000-000000000004";
 const FACT: &str = "00000000-0000-4000-8000-000000000001";
 const REVISION: &str = "00000000-0000-4000-8000-000000000002";
 const MUTATION: &str = "00000000-0000-4000-8000-000000000003";
@@ -41,10 +42,31 @@ impl SocketFixture {
         input: &str,
         exchange: impl FnOnce(&mut BufReader<UnixStream>),
     ) -> Output {
+        self.run_from(&self.root, args, input, exchange)
+    }
+
+    fn run_from(
+        &self,
+        project: &Path,
+        args: &[&str],
+        input: &str,
+        exchange: impl FnOnce(&mut BufReader<UnixStream>),
+    ) -> Output {
+        self.run_with_identity(project, args, input, Some(PROJECT), exchange)
+    }
+
+    fn run_with_identity(
+        &self,
+        project: &Path,
+        args: &[&str],
+        input: &str,
+        project_id: Option<&str>,
+        exchange: impl FnOnce(&mut BufReader<UnixStream>),
+    ) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_memhush"))
             .args(args)
             .env("MEMHUSH_SOCKET", self.root.join("fixture.sock"))
-            .current_dir(&self.root)
+            .current_dir(project)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -64,12 +86,16 @@ impl SocketFixture {
                     stream.set_read_timeout(Some(WAIT)).unwrap();
                     let mut client = BufReader::new(stream);
                     let session = receive(&mut client, "session.open");
-                    assert_eq!(session["params"], json!({"root":self.root,"role":"local"}));
-                    respond(
-                        &mut client,
-                        &session,
-                        &json!({"session":"local-fixture","generation":7}),
-                    );
+                    let mut params = json!({"root":project,"role":"local"});
+                    let mut result = json!({"session":"local-fixture","generation":7});
+                    if matches!(args.first(), Some(&"purge" | &"generation")) {
+                        params["include_project_id"] = json!(true);
+                        if let Some(id) = project_id {
+                            result["project_id"] = json!(id);
+                        }
+                    }
+                    assert_eq!(session["params"], params);
+                    respond(&mut client, &session, &result);
                     exchange(&mut client);
                     break;
                 }
@@ -637,5 +663,194 @@ fn forget_requires_an_explicit_id_and_rejects_extra_arguments() {
                     .contains(secret)
             );
         }
+    }
+}
+
+fn receive_purge(client: &mut BufReader<UnixStream>) -> Value {
+    let begin = receive(client, "mutation.begin");
+    assert_eq!(begin["params"], json!({"method":"memory.purge"}));
+    respond(
+        client,
+        &begin,
+        &json!({"mutation_id":MUTATION,"generation":7,"expires_at":EXPIRES}),
+    );
+    let request = receive(client, "memory.purge");
+    assert_eq!(request["params"], json!({"confirmed":true}));
+    assert_eq!(request["generation"], 7);
+    assert_eq!(request["mutation_id"], MUTATION);
+    assert_eq!(request["expires_at"], EXPIRES);
+    request
+}
+
+#[test]
+fn purge_requires_explicit_confirmation_for_a_new_local_ticket() {
+    let socket = SocketFixture::new();
+    for args in [
+        vec!["purge"],
+        vec!["purge", FACT],
+        vec!["purge", "--ticket", MUTATION],
+        vec!["purge", "--confirm", "--ticket", MUTATION],
+        vec!["purge", "--confirm", "--confirm"],
+    ] {
+        let output = socket.run(&args, "", |_| panic!("unexpected request"));
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout.len(), 0);
+    }
+    let receipt = json!({"purged":true, "generation":8});
+    let output = socket.run(&["purge", "--confirm"], "", |client| {
+        let purge = receive_purge(client);
+        respond(client, &purge, &receipt);
+        assert_eq!(client.read_line(&mut String::new()).unwrap(), 0);
+    });
+    assert_result(&output, &receipt);
+}
+
+fn expect_generation_check(
+    socket: &SocketFixture,
+    project: &Path,
+    project_id: &str,
+    generation: u64,
+) {
+    let deadline = Instant::now() + WAIT;
+    let stream = loop {
+        match socket.listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "missing fresh generation check");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("accept failed: {error}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    let mut fresh = BufReader::new(stream);
+    let session = receive(&mut fresh, "session.open");
+    assert_eq!(
+        session["params"],
+        json!({"root":project,"role":"local","include_project_id":true})
+    );
+    respond(
+        &mut fresh,
+        &session,
+        &json!({"session":"fresh","generation":generation,"project_id":project_id}),
+    );
+    assert_eq!(fresh.read_line(&mut String::new()).unwrap(), 0);
+}
+
+#[test]
+fn purge_loss_checks_the_original_root_and_confirms_only_the_old_generation() {
+    let socket = SocketFixture::new();
+    let project = socket.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let output = socket.run_from(&project, &["purge", "--confirm"], "", |client| {
+        receive_purge(client);
+        fs::rename(&project, socket.root.join("moved")).unwrap();
+        client.get_ref().shutdown(std::net::Shutdown::Both).unwrap();
+        expect_generation_check(&socket, &project, PROJECT, 10);
+    });
+    assert_result(
+        &output,
+        &json!({"purged_generation":7,"current_generation":10}),
+    );
+    assert!(socket.listener.accept().is_err());
+}
+
+#[test]
+fn purge_rejects_higher_generation_for_different_identity_and_unchanged_generation() {
+    for (identity, generation) in [(FACT, 10), (PROJECT, 7), (PROJECT, 6)] {
+        let socket = SocketFixture::new();
+        let output = socket.run(&["purge", "--confirm"], "", |client| {
+            receive_purge(client);
+            client.get_ref().shutdown(std::net::Shutdown::Both).unwrap();
+            expect_generation_check(&socket, &socket.root, identity, generation);
+        });
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout.len(), 0);
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains(PROJECT) && message.contains("generation 7"));
+        assert!(message.contains("memhush generation") && !message.contains("--ticket"));
+        assert!(socket.listener.accept().is_err());
+    }
+}
+
+#[test]
+fn generation_only_reports_scoped_identity() {
+    let socket = SocketFixture::new();
+    let output = socket.run(&["generation"], "", |client| {
+        assert_eq!(client.read_line(&mut String::new()).unwrap(), 0);
+    });
+    assert_result(&output, &json!({"generation":7,"project_id":PROJECT}));
+}
+
+#[test]
+fn purge_denial_does_not_reconnect_or_retry() {
+    let socket = SocketFixture::new();
+    let output = socket.run(&["purge", "--confirm"], "", |client| {
+        let request = receive_purge(client);
+        let denied = json!({"v":1,"id":request["id"],"ok":false,"error":{"code":"forbidden"}});
+        writeln!(client.get_mut(), "{denied}").unwrap();
+        assert_eq!(client.read_line(&mut String::new()).unwrap(), 0);
+    });
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout.len(), 0);
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Request denied (forbidden).\n"
+    );
+    assert!(socket.listener.accept().is_err());
+}
+
+#[test]
+fn purge_malformed_receipts_require_independent_confirmation() {
+    for receipt in [
+        json!({"purged":false,"generation":8}),
+        json!({"purged":true,"generation":7}),
+        json!({"purged":true,"generation":9}),
+        json!({"purged":true,"generation":8,"text":TEXT}),
+        json!({"purged":"true","generation":8}),
+    ] {
+        let socket = SocketFixture::new();
+        let output = socket.run(&["purge", "--confirm"], "", |client| {
+            let request = receive_purge(client);
+            respond(client, &request, &receipt);
+            expect_generation_check(&socket, &socket.root, PROJECT, 7);
+        });
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout.len(), 0);
+        let diagnostics = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostics.contains("Purge unconfirmed"));
+        assert!(!diagnostics.contains(TEXT));
+        assert!(socket.listener.accept().is_err());
+    }
+}
+
+#[test]
+fn purge_without_recovery_socket_preserves_manual_identity_check() {
+    let socket = SocketFixture::new();
+    let output = socket.run(&["purge", "--confirm"], "", |client| {
+        receive_purge(client);
+        fs::remove_file(socket.root.join("fixture.sock")).unwrap();
+    });
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout.len(), 0);
+    let diagnostics = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostics.contains(PROJECT));
+    assert!(diagnostics.contains("generation 7"));
+    assert!(diagnostics.contains("memhush generation"));
+    assert!(!diagnostics.contains(MUTATION));
+}
+
+#[test]
+fn purge_rejects_missing_or_invalid_identity_before_ticket() {
+    for id in [None, Some("not-an-id")] {
+        let socket = SocketFixture::new();
+        let output =
+            socket.run_with_identity(&socket.root, &["purge", "--confirm"], "", id, |client| {
+                assert_eq!(client.read_line(&mut String::new()).unwrap(), 0);
+            });
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout.len(), 0);
+        assert!(socket.listener.accept().is_err());
     }
 }
