@@ -16,8 +16,8 @@ class Task:
     needs: list[str]
 
 
-def header(path):
-    lines = path.read_text().lstrip().splitlines()
+def header(path, content=None):
+    lines = (path.read_text() if content is None else content).lstrip().splitlines()
     if lines and lines[0].startswith("# "):
         lines.pop(0)
     fields = {}
@@ -34,10 +34,15 @@ def header(path):
     return fields
 
 
-def load():
+def load(base=None):
     tasks = {}
-    for path in sorted(Path(".scratch").glob("*/issues/*.md")):
-        fields = header(path)
+    if base is None:
+        paths = sorted(Path(".scratch").glob("*/issues/*.md"))
+    else:
+        names = git("ls-tree", "-r", "--name-only", "-z", base, "--", ".scratch").split("\0")
+        paths = [Path(name) for name in names if Path(name).match(".scratch/*/issues/*.md")]
+    for path in paths:
+        fields = header(path, None if base is None else git("show", f"{base}:{path.as_posix()}"))
         if "Scope" not in fields:
             continue
         scope = Path(fields["Scope"])
@@ -54,6 +59,8 @@ def load():
 
 def check_dependencies(tasks, keys):
     for key in keys:
+        if key not in tasks:
+            raise ValueError(f"Unknown ticket {key}")
         for dep in tasks[key].needs:
             if dep not in tasks:
                 raise ValueError(f"Unknown dependency {dep} for {key}")
@@ -141,7 +148,7 @@ def main():
             raise ValueError(f"Outside {scope}: {outside}")
         print("Scope OK", scope)
         return
-    if not args.tickets or git("status", "--porcelain"):
+    if not args.tickets or git("status", "--porcelain", "--untracked-files=all"):
         raise ValueError("Start from a clean checkout with explicit ticket IDs")
     base = git("rev-parse", "HEAD")
     if args.base is None:
@@ -153,10 +160,10 @@ def main():
         if not branch.startswith("integration/"):
             raise ValueError("--base requires the coordinator's integration branch")
         if subprocess.run(
-            ["git", "merge-base", "--is-ancestor", "main", base], check=False
+            ["git", "merge-base", "--is-ancestor", "refs/heads/main", base], check=False
         ).returncode != 0:
             raise ValueError("The integration base must include current main")
-    tasks = load()
+    tasks = load(base)
     validate(tasks, args.tickets, active_scopes())
     for key in args.tickets:
         if Path(".worktrees", key).exists() or git("branch", "--list", f"task/{key}"):

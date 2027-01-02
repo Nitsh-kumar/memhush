@@ -103,6 +103,31 @@ class Worktrees(unittest.TestCase):
         (self.worker / "one").write_text("isolated")
         self.fleet("audit")
 
+    def test_integration_dispatch_rejects_untracked_ticket_with_status_hidden(self):
+        self.git("switch", "-qc", "integration/local")
+        verified = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.root, text=True
+        ).strip()
+        self.git("config", "status.showUntrackedFiles", "no")
+        self.ticket("untracked", "untracked")
+        self.fleet("start", "untracked", "--base", verified, error="clean checkout")
+        (self.root / ".git/info/exclude").write_text("/.scratch/m1/issues/untracked.md\n")
+        self.fleet("start", "untracked", "--base", verified, error="Unknown ticket untracked")
+
+    def test_integration_dispatch_uses_the_actual_main_branch(self):
+        self.git("switch", "-qc", "integration/local")
+        (self.root / "integration").write_text("local work")
+        self.commit()
+        verified = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.root, text=True
+        ).strip()
+        self.git("switch", "-q", "main")
+        (self.root / "outside").write_text("main advanced")
+        self.commit()
+        self.git("switch", "-q", "integration/local")
+        self.git("tag", "main", verified)
+        self.fleet("start", "one", "--base", verified, error="current main")
+
     def test_audit_ignores_worker_ticket_edits(self):
         self.fleet("start", "one")
         (self.worker / ".scratch/m1/issues/one.md").write_text("Status: ready-for-agent\nScope: .scratch\n")
