@@ -1290,3 +1290,86 @@ fn adapter_recall_rechecks_permission_before_releasing_ranked_content() {
     drop(client);
     worker.join().unwrap();
 }
+
+#[test]
+fn forget_removes_history_approval_and_matches_and_blocks_old_receipts() {
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = fixture.path().canonicalize().unwrap();
+    let keys = Keys::default();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    vault.register(root.path(), true).unwrap();
+    let mut state = State::new(&dir);
+    state.vault = Some(vault);
+    let server = Arc::new(crate::Server::new(state));
+    let (mut client, worker) = observed_client(&server, |_| {});
+    let sid = open_session(&mut client, root.path());
+    let issue = |client: &mut BufReader<UnixStream>, method: &str| {
+        let reply = exchange(
+            client,
+            "mutation.begin",
+            json!({"method":method}),
+            Some(&sid),
+        );
+        assert_eq!(reply["ok"], true);
+        reply["result"].clone()
+    };
+    let save = issue(&mut client, "memory.save");
+    let initial = json!({"text":"synthetic orchid"});
+    let saved = scoped_mutation(&mut client, &sid, &save, "memory.save", &initial);
+    let fact = &saved["result"]["fact_id"];
+    let update = issue(&mut client, "memory.correct");
+    let edit = json!({"fact_id":fact,"text":"synthetic violet","effective_at":"2001-01-01T00:00:00.000000Z"});
+    let changed = scoped_mutation(&mut client, &sid, &update, "memory.correct", &edit);
+    let pin = issue(&mut client, "memory.pin");
+    let approval =
+        json!({"fact_id":fact,"revision_id":changed["result"]["revision_id"],"enabled":true});
+    assert_eq!(
+        scoped_mutation(&mut client, &sid, &pin, "memory.pin", &approval)["ok"],
+        true
+    );
+    let count = |client: &mut BufReader<UnixStream>, method: &str, params| {
+        exchange(client, method, params, Some(&sid))["result"]["facts"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let query = json!({"query":"violet"});
+    assert_eq!(count(&mut client, "memory.search", query.clone()), 1);
+    assert_eq!(count(&mut client, "memory.pins", json!({})), 1);
+    let forget = issue(&mut client, "memory.forget");
+    let target = json!({"fact_id":fact});
+    for _ in 0..2 {
+        assert_eq!(
+            scoped_mutation(&mut client, &sid, &forget, "memory.forget", &target)["result"],
+            json!({"forgotten":true})
+        );
+    }
+    let other = json!({"fact_id":pm_core::Id::new().to_string()});
+    assert_eq!(
+        scoped_mutation(&mut client, &sid, &forget, "memory.forget", &other)["error"]["code"],
+        "conflict"
+    );
+    for (method, ticket, params) in [
+        ("memory.save", save, initial),
+        ("memory.correct", update, edit),
+        ("memory.pin", pin, approval),
+    ] {
+        assert_eq!(
+            scoped_mutation(&mut client, &sid, &ticket, method, &params)["error"]["code"],
+            "expired_mutation"
+        );
+    }
+    assert_eq!(
+        exchange(&mut client, "memory.history", target, Some(&sid))["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(count(&mut client, "memory.pins", json!({})), 0);
+    assert_eq!(count(&mut client, "memory.recall", query), 0);
+    drop(client);
+    worker.join().unwrap();
+}

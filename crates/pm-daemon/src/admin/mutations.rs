@@ -51,3 +51,31 @@ pub(super) fn write_revision<G>(
     }
     Ok(result)
 }
+
+pub(super) fn forget<G>(
+    vault: &mut Vault,
+    project: &Project,
+    principal: Principal,
+    request: &crate::Request,
+    authorize_commit: impl FnOnce() -> Result<G, StoreError>,
+) -> Result<Value, StoreError> {
+    let params = request
+        .params
+        .as_object()
+        .filter(|p| p.len() == 1)
+        .ok_or(StoreError::Invalid)?;
+    let fact = params
+        .get("fact_id")
+        .and_then(Value::as_str)
+        .ok_or(StoreError::Invalid)?
+        .parse()
+        .map_err(|()| StoreError::Invalid)?;
+    vault.forget_checked(
+        project,
+        principal,
+        &parse_ticket(request)?,
+        fact,
+        authorize_commit,
+    )?;
+    Ok(json!({"forgotten":true}))
+}

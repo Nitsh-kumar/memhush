@@ -1471,3 +1471,135 @@ fn rollback_to_original_text_requires_fresh_approval_and_keeps_confirmation_orde
     let vault = Vault::unlock(&path, &keys).unwrap();
     assert_eq!(order(&vault), [second.revision_id, rollback.revision_id]);
 }
+
+#[test]
+fn forget_commits_index_and_receipt_cleanup_atomically_before_any_new_search() {
+    use pm_core::{Principal::Local, WriteMethod};
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let foreign = vault.register(other.path(), true).unwrap();
+    let save = vault.begin_local_save(&project).unwrap();
+    let text = "synthetic hyacinth";
+    let fact = vault.save_local(&project, &save, text).unwrap().fact_id;
+    let unrelated = vault.begin_local_save(&project).unwrap();
+    vault
+        .save_local(&project, &unrelated, "synthetic orchid")
+        .unwrap();
+    assert_eq!(
+        vault
+            .search_checked(&project, "hyacinth", 5, || Ok(()))
+            .unwrap()
+            .len(),
+        1
+    );
+    let issue = |vault: &mut Vault, scope| {
+        vault
+            .begin_write_checked(scope, Local, WriteMethod::Forget, || Ok(()))
+            .unwrap()
+    };
+    let denied = issue(&mut vault, &foreign);
+    assert!(matches!(
+        vault.forget_checked(&foreign, Local, &denied, fact, || Ok(())),
+        Err(StoreError::NotFound)
+    ));
+    let forget = issue(&mut vault, &project);
+    assert!(matches!(
+        vault.forget_checked(&project, Local, &forget, fact, || Err::<(), _>(
+            StoreError::Locked
+        )),
+        Err(StoreError::Locked)
+    ));
+    vault.lock().unwrap();
+    let db = open_lifecycle_fixture(&path, &keys);
+    assert_eq!(hyacinth_matches(&db, project.id), 1);
+    db.close().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(
+        vault.save_local(&project, &save, text).unwrap().fact_id,
+        fact
+    );
+    vault
+        .forget_checked(&project, Local, &forget, fact, || Ok(()))
+        .unwrap();
+    vault.lock().unwrap();
+    let db = open_lifecycle_fixture(&path, &keys);
+    assert_eq!(hyacinth_matches(&db, project.id), 0);
+    assert_forgotten_tickets(&db, &save, &forget);
+    db.close().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    vault
+        .forget_checked(&project, Local, &forget, fact, || Ok(()))
+        .unwrap();
+    assert!(matches!(
+        vault.save_local(&project, &save, text),
+        Err(StoreError::ExpiredMutation)
+    ));
+    assert_eq!(
+        vault
+            .search_checked(&project, "orchid", 1, || Ok(()))
+            .unwrap()
+            .len(),
+        1
+    );
+    vault.lock().unwrap();
+    let db = open_lifecycle_fixture(&path, &keys);
+    assert_eq!(
+        db.execute(
+            "DELETE FROM tickets WHERE id IN (?1,?2)",
+            [save.id.as_bytes(), forget.id.as_bytes()]
+        )
+        .unwrap(),
+        2
+    );
+    db.close().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    assert!(matches!(
+        vault.save_local(&project, &save, text),
+        Err(StoreError::ExpiredMutation)
+    ));
+    assert!(matches!(
+        vault.forget_checked(&project, Local, &forget, fact, || Ok(())),
+        Err(StoreError::ExpiredMutation)
+    ));
+    assert_eq!(vault.fact_count(&project).unwrap(), 1);
+}
+
+fn assert_forgotten_tickets(
+    db: &rusqlite::Connection,
+    save: &pm_store::Ticket,
+    forget: &pm_store::Ticket,
+) {
+    let cleared: u32 = db
+        .query_one(
+            "SELECT count(*) FROM tickets WHERE id=?1 AND state='invalidated'
+        AND fingerprint IS NULL AND fact_id IS NULL AND revision_id IS NULL",
+            [save.id.as_bytes()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cleared, 1);
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM tickets WHERE id=?1 AND state='committed'
+        AND fact_id IS NULL AND revision_id IS NULL",
+            [forget.id.as_bytes()],
+            |r| r.get::<_, u32>(0)
+        )
+        .unwrap(),
+        1
+    );
+}
+
+fn hyacinth_matches(db: &rusqlite::Connection, project: pm_core::Id) -> u32 {
+    let table = format!("lexical_{}", project.to_string().replace('-', ""));
+    db.query_one(
+        &format!("SELECT count(*) FROM {table} WHERE {table} MATCH 'hyacinth'"),
+        [],
+        |r| r.get::<_, u32>(0),
+    )
+    .unwrap()
+}

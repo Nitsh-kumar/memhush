@@ -150,6 +150,9 @@ impl State {
                 "memory.search" | "memory.recall" => {
                     search::results(vault, project, principal, request, authorize_commit)
                 }
+                "memory.forget" => {
+                    mutations::forget(vault, project, principal, request, authorize_commit)
+                }
                 "memory.pin" => pins::write(vault, project, principal, request, authorize_commit),
                 "memory.pins" if principal == Principal::Local && params == &json!({}) => {
                     pins::list(vault, project, request)

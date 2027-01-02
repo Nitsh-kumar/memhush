@@ -349,7 +349,7 @@ impl OpenWrite<'_> {
         project: Id,
         ticket: &Ticket,
         fingerprint: [u8; 32],
-        outcome: (Id, Id),
+        outcome: Option<(Id, Id)>,
         authorize_commit: impl FnOnce() -> Result<G, StoreError>,
     ) -> Result<(), StoreError> {
         let changed = self
@@ -359,8 +359,8 @@ impl OpenWrite<'_> {
              WHERE id=?4 AND project_id=?5 AND state='pending' AND deadline>?6",
                 params![
                     fingerprint,
-                    outcome.0.as_bytes(),
-                    outcome.1.as_bytes(),
+                    outcome.as_ref().map(|ids| ids.0.as_bytes()),
+                    outcome.as_ref().map(|ids| ids.1.as_bytes()),
                     ticket.id.as_bytes(),
                     project.as_bytes(),
                     utc(OffsetDateTime::now_utc())?
@@ -452,7 +452,7 @@ impl Vault {
             project.id,
             ticket,
             fingerprint,
-            (receipt.fact_id, receipt.revision_id),
+            Some((receipt.fact_id, receipt.revision_id)),
             authorize_commit,
         )?;
         Ok(receipt)
@@ -494,5 +494,42 @@ impl Vault {
             principal,
             state,
         })
+    }
+}
+
+impl Vault {
+    /// Forget every revision and derived entry for one scoped fact.
+    /// # Errors
+    /// Rejects inaccessible facts, unbound tickets and denied commits.
+    pub fn forget_checked<G>(
+        &mut self,
+        project: &Project,
+        principal: Principal,
+        ticket: &Ticket,
+        fact: Id,
+        authorize_commit: impl FnOnce() -> Result<G, StoreError>,
+    ) -> Result<(), StoreError> {
+        let mutation = self.open_write(project, principal, WriteMethod::Forget, ticket)?;
+        let fingerprint = Sha256::digest(fact.as_bytes()).into();
+        match mutation.state.state.as_str() {
+            "committed" if mutation.state.fingerprint == Some(fingerprint) => return Ok(()),
+            "committed" => return Err(StoreError::Conflict),
+            "pending" => {}
+            _ => return Err(StoreError::ExpiredMutation),
+        }
+        super::search::remove_fact(&mutation.tx, project.id, fact)
+            .map_err(|_| StoreError::Locked)?;
+        let scope = [project.id.as_bytes(), fact.as_bytes()];
+        let removed = mutation
+            .tx
+            .execute("DELETE FROM facts WHERE project_id=?1 AND id=?2", scope)
+            .map_err(|_| StoreError::Locked)?;
+        if removed != 1 {
+            return Err(StoreError::NotFound);
+        }
+        mutation.tx.execute("UPDATE tickets SET state='invalidated',fingerprint=NULL,fact_id=NULL,revision_id=NULL
+            WHERE project_id=?1 AND fact_id=?2",scope).map_err(|_|StoreError::Locked)?;
+        // The committed state alone represents forgotten=true. Retain no object IDs.
+        mutation.commit(project.id, ticket, fingerprint, None, authorize_commit)
     }
 }

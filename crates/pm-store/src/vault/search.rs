@@ -107,3 +107,22 @@ fn rank(
     })?
     .collect()
 }
+
+pub(super) fn remove_fact(db: &Connection, project: Id, fact: Id) -> rusqlite::Result<()> {
+    let table = index(project);
+    let exists: bool = db.query_one(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+        [&table],
+        |row| row.get(0),
+    )?;
+    if exists {
+        db.execute(
+            &format!(
+                "DELETE FROM {table} WHERE rowid IN
+            (SELECT sequence FROM revisions WHERE project_id=?1 AND fact_id=?2)"
+            ),
+            params![project.as_bytes(), fact.as_bytes()],
+        )?;
+    }
+    Ok(())
+}

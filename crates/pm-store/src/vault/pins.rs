@@ -125,7 +125,7 @@ impl Vault {
                 )
                 .map_err(|_| StoreError::Locked)?;
         }
-        mutation.commit(project.id, ticket, fingerprint, ids, authorize_commit)
+        mutation.commit(project.id, ticket, fingerprint, Some(ids), authorize_commit)
     }
 
     /// Read still-current pinned revisions in confirmation order.
