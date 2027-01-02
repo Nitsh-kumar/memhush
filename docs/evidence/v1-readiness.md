@@ -37,7 +37,7 @@ The ten negative rows repeat the same pasta question with different numbers. The
 ## Local verification record
 
 Base `64e416819d8510eef0305ae18e86439d5fa271549cb7ad879715b0941f07b3b7`.
-Combined code revision `253ae336e8817551ddcc897236995c81e41ededea0591b8e77c0d8c9457acdda` on integration/m1-readiness. Local macOS arm64 and Python 3.14.11.
+Combined code revision `426000fc96044a07d8346d8b93a1c4207dacacc0562cba5466b16c4fbbe5bff2` on integration/m1-readiness. Local macOS arm64 and Python 3.14.11.
 
 | Ticket and tested revisions | Reproduction and outcome |
 | --- | --- |
@@ -70,6 +70,9 @@ Combined code revision `253ae336e8817551ddcc897236995c81e41ededea0591b8e77c0d8c9
 | Combined 8411a88 | The migration test also confirmed that the next save uses sequence 2 and a separate keyed connection reads schema version 6 after close. Both reviewers reproduced it. make verify passed with 46 Python and 50 Rust tests, zero ignored. |
 | #3 at 253ae33 | Both reviewers ran ./scripts/cargo test --locked -p pm-store --test vault fixture_denies. Transactional synthetic forget denies receipt replay before and after pruning. Synthetic purge denies original and substituted generations for pending and committed tickets after reopening, then accepts a fresh ticket. These checks exercise Vault replay against synthetic states. They leave M2 public operations, cleanup and daemon reauthorization open. make verify passed with 46 Python and 52 Rust tests, zero ignored. |
 | #4 at 54eec2c | Both reviewers ran ./scripts/cargo test --locked -p pm-daemon --bin memhush-daemon lock_close_error_leaves_the_daemon_disabled. The injected error follows a successful fixture close. Health remains locked and both existing and new access are denied. Combined make verify passed with 46 Python and 53 Rust tests, zero ignored. |
+| #1 and #4 at f578928 | Both reviewers reproduced the close-error test after fixture reopen and the populated disposable key-loss test. Old sessions stay forbidden while fresh sessions succeed after reopen. Deleting the only disposable key prevents unlock and reinitialization and leaves the database bytes intact. make verify passed with 46 Python and 53 Rust tests, zero ignored. |
+| #3 and #4 at d8a46c5 | Both reviewers reproduced schema v7's project, host and operation grants, default denial, confirmation, revocation after restart and v6 upgrade with unchanged receipts. The interrupted v5 upgrade rolls back both new tables. make verify passed with 46 Python and 55 Rust tests, zero ignored. |
+| #3 at 426000f | Both reviewers ran ./scripts/cargo test --locked -p pm-store --test vault and the daemon test queued_adapter_save_cannot_commit. A trusted fixture adapter receives a ticket, then its queued save is denied after scoped revocation. Regrant leaves that ticket expired. No fact is written and other projects, hosts and local tickets remain usable. Production enrollment, grant RPCs and delivery checks remain M3 work. make verify passed with 46 Python and 58 Rust tests, zero ignored. |
 
 ### Limits and decisions
 
@@ -77,6 +80,6 @@ Combined code revision `253ae336e8817551ddcc897236995c81e41ededea0591b8e77c0d8c9
 
 SEC-01 storage acceptance passed locally with synthetic fixtures. The daemon tests check live database and sidecar permissions, a synthetic project marker in files and captured output, and an empty isolated temporary directory at inspection. These snapshots cannot exclude temporary files removed earlier. The separate FTS5 experiment checks synthetic content. Later synthetic fact writes also passed file and output scans. Continuous temporary-file observation remains outstanding. Disposable macOS Keychains only, with an explicit absolute path and no personal credentials. Other platforms lack a daemon key provider. CLI consent tests cover the warning. The full pre-beta walkthrough remains outstanding.
 
-The v3 fixture at 9fd9a0f was an interim local experiment with weaker revision constraints. Its disposable databases are unsupported and fail closed at aaef306 and later. The v1 and v2 fixture upgrade paths remain under test. A schema collision demonstrated rollback and retry with project identity and generation preserved. The v5-to-v6 process interruption test preserves a project, fact and receipt through a successful retry. Grant preservation remains to be verified once grant persistence exists.
+The v3 fixture at 9fd9a0f was an interim local experiment with weaker revision constraints. Its disposable databases are unsupported and fail closed at aaef306 and later. A schema collision demonstrated rollback and retry with project identity and generation preserved. The v5-to-v7 process interruption test preserves a project, fact and receipt through a successful retry and rolls back grant-table creation. An interrupted migration from a version with populated grants remains to be verified. Lock still needs verification with actual background jobs once the engine has them.
 
 Populated history tests use direct encrypted fixture inserts for large escaped revisions and real daemon saves for restart and scope denial. End-to-end lifecycle, hybrid evaluation, hook timing, installer, disk-full testing and the seven-day trial remain open. Release artifacts are pending.
