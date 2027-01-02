@@ -1217,3 +1217,76 @@ fn lock_rolls_back_pending_lexical_index() {
         1
     );
 }
+
+#[test]
+fn adapter_recall_rechecks_permission_before_releasing_ranked_content() {
+    use pm_core::{Host, Permission};
+    use std::sync::mpsc::channel;
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = fixture.path().canonicalize().unwrap();
+    let keys = Keys::default();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let saved = vault
+        .save_local(&project, &ticket, "synthetic orchid")
+        .unwrap();
+    let host = Host::ClaudeCode;
+    vault
+        .set_grant(&project, host, Permission::Save, true, true)
+        .unwrap();
+    let mut state = State::new(&dir);
+    state.vault = Some(vault);
+    let server = Arc::new(crate::Server::new(state));
+    let grant = |enabled| {
+        server
+            .state
+            .lock()
+            .unwrap()
+            .vault
+            .as_mut()
+            .unwrap()
+            .set_grant(&project, host, Permission::Recall, enabled, true)
+            .unwrap();
+    };
+    let (pause, armed) = channel();
+    let (ready, waiting) = channel();
+    let (resume, release) = channel();
+    let (mut client, worker) = observed_client(&server, move |event| {
+        if event == "before_delivery" && armed.try_recv().is_ok() {
+            ready.send(()).unwrap();
+            release.recv_timeout(WAIT).unwrap();
+        }
+    });
+    let sid = open_session(&mut client, root.path());
+    bind_adapter_fixture(&server, &sid, host);
+    let params = json!({"query":"orchid"});
+    for method in ["memory.search", "memory.recall"] {
+        let denied = exchange(&mut client, method, params.clone(), Some(&sid));
+        assert_eq!(denied["error"]["code"], "forbidden");
+        assert!(denied.get("result").is_none());
+        grant(true);
+        let allowed = exchange(&mut client, method, params.clone(), Some(&sid));
+        assert_eq!(
+            allowed["result"]["facts"][0]["revision_id"],
+            saved.revision_id.to_string()
+        );
+        pause.send(()).unwrap();
+        send(
+            &mut client,
+            &json!({"v":1,"id":"pending","method":method,"params":params,"session":sid}),
+        );
+        waiting.recv_timeout(WAIT).unwrap();
+        grant(false);
+        resume.send(()).unwrap();
+        let response = receive(&mut client);
+        assert!(response.eq(&crate::failure("pending", "forbidden")));
+    }
+    drop(client);
+    worker.join().unwrap();
+}

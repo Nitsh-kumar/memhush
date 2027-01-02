@@ -284,6 +284,12 @@ fn check_cli_edits(
             json!({"fact_id":fact,"revision_id":revision,"enabled":enabled})
         );
     }
+    let denied = invoke(foreign, &pin, b"");
+    assert_eq!(denied.status.code(), Some(1));
+    assert_eq!(denied.stdout.len(), 0);
+    check_private(&denied.stderr);
+    let initial = success(&["search", "--k", "1"], "save");
+    assert_eq!(initial["facts"][0]["revision_id"], revision);
     let updated = success(&correct, edit);
     let obsolete = invoke(project, &pin, b"");
     assert_eq!(obsolete.status.code(), Some(1));
@@ -307,6 +313,29 @@ fn check_cli_edits(
     assert_eq!(edits[0]["recorded_at"], updated["recorded_at"]);
     assert!(edits[0]["text"].eq(edit));
     assert!(tail["next_sequence"].is_null());
+    for method in ["search", "recall"] {
+        let result = success(&[method], "correction");
+        let hits = result["facts"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["revision_id"], updated["revision_id"]);
+        assert_eq!(hits[0]["fact_id"], fact);
+        assert!(hits[0]["text"].eq(edit));
+        assert_eq!(hits[0]["source"], "local");
+        assert_eq!(hits[0]["effective_at"], effective);
+        assert!(hits[0]["score"].as_f64().unwrap() > 0.0);
+        assert_eq!(
+            success(&[method], "save")["facts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        let empty = invoke(foreign, &[method], b"correction");
+        assert!(empty.status.success());
+        check_private(&empty.stderr);
+        let page: Value = serde_json::from_slice(&empty.stdout).unwrap();
+        assert_eq!(page["facts"].as_array().unwrap().len(), 0);
+    }
 }
 
 #[test]
