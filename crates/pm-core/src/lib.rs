@@ -88,6 +88,7 @@ pub enum Principal {
 pub enum WriteMethod {
     Save,
     Correct,
+    Pin,
 }
 
 impl WriteMethod {
@@ -96,6 +97,7 @@ impl WriteMethod {
         match method {
             "memory.save" => Some(Self::Save),
             "memory.correct" => Some(Self::Correct),
+            "memory.pin" => Some(Self::Pin),
             _ => None,
         }
     }
@@ -105,6 +107,7 @@ impl WriteMethod {
         match self {
             Self::Save => "memory.save",
             Self::Correct => "memory.correct",
+            Self::Pin => "memory.pin",
         }
     }
 }

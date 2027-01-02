@@ -2,7 +2,7 @@ use pm_core::{Principal, Project, WriteMethod};
 use pm_store::{RevisionWrite, StoreError, Ticket, Vault};
 use serde_json::{Value, json};
 
-fn parse_ticket(request: &crate::Request) -> Result<Ticket, StoreError> {
+pub(super) fn parse_ticket(request: &crate::Request) -> Result<Ticket, StoreError> {
     Ok(Ticket {
         id: request
             .mutation_id

@@ -59,7 +59,7 @@ fn consent_then_explicit_unlock_never_reinitializes() {
         "failed access altered the database"
     );
     let vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 7);
+    assert_eq!(vault.schema_version(), 8);
     vault.lock().unwrap();
 }
 
@@ -186,7 +186,7 @@ fn v1_upgrade_survives_reopen_and_does_not_repeat() {
     let (_dir, path, keys) = fixture();
     legacy_database(&path, &keys, 1);
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 7);
+    assert_eq!(vault.schema_version(), 8);
     let root = tempfile::tempdir().unwrap();
     let project = vault.register(root.path(), true).unwrap();
     vault.lock().unwrap();
@@ -517,7 +517,7 @@ fn v3_upgrade_preserves_scoped_history_and_rejects_stale_ticket_requests() {
     let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
     db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
         .unwrap();
-    db.execute_batch("DROP TABLE tickets; DROP TABLE grants; DROP TABLE project_sequences; PRAGMA user_version=3;")
+    db.execute_batch("DROP TABLE tickets; DROP TABLE pins; DROP TABLE grants; DROP TABLE project_sequences; PRAGMA user_version=3;")
         .unwrap();
     let fact = pm_core::Id::new();
     let revision = pm_core::Id::new();
@@ -531,7 +531,7 @@ fn v3_upgrade_preserves_scoped_history_and_rejects_stale_ticket_requests() {
         [project.id.as_bytes(),fact.as_bytes(),revision.as_bytes()]).unwrap();
     db.close().unwrap();
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 7);
+    assert_eq!(vault.schema_version(), 8);
     let mut stale = project.clone();
     stale.generation += 1;
     assert!(matches!(
@@ -638,12 +638,14 @@ fn v5_upgrade_seeds_the_sequence_and_preserves_the_receipt() {
     let db = rusqlite::Connection::open(path.join("memory.db")).unwrap();
     db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
         .unwrap();
-    db.execute_batch("DROP TABLE grants; DROP TABLE project_sequences; PRAGMA user_version=5;")
-        .unwrap();
+    db.execute_batch(
+        "DROP TABLE pins; DROP TABLE grants; DROP TABLE project_sequences; PRAGMA user_version=5;",
+    )
+    .unwrap();
     db.close().unwrap();
 
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 7);
+    assert_eq!(vault.schema_version(), 8);
     let replay = vault
         .save_local(&project, &ticket, "synthetic receipt")
         .unwrap();
@@ -691,7 +693,7 @@ fn pending_index_upgrade_preserves_tickets_and_reclaims_only_expired_capacity() 
         db
     };
     let db = open();
-    db.execute_batch("DROP TABLE grants; DROP TABLE project_sequences; DROP INDEX ticket_limit; CREATE INDEX ticket_limit ON tickets(principal,state,deadline); PRAGMA user_version=4").unwrap();
+    db.execute_batch("DROP TABLE pins; DROP TABLE grants; DROP TABLE project_sequences; DROP INDEX ticket_limit; CREATE INDEX ticket_limit ON tickets(principal,state,deadline); PRAGMA user_version=4").unwrap();
     db.execute(
         "UPDATE tickets SET deadline='2000-01-01T00:00:00.000000Z' WHERE id=?1",
         [expired.id.as_bytes()],
@@ -1045,11 +1047,13 @@ fn v6_upgrade_preserves_receipts_and_denies_grants_by_default() {
     vault.lock().unwrap();
 
     let db = open_lifecycle_fixture(&path, &keys);
-    db.execute_batch("BEGIN IMMEDIATE; DROP TABLE grants; PRAGMA user_version=6; COMMIT")
-        .unwrap();
+    db.execute_batch(
+        "BEGIN IMMEDIATE; DROP TABLE pins; DROP TABLE grants; PRAGMA user_version=6; COMMIT",
+    )
+    .unwrap();
     db.close().unwrap();
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    assert_eq!(vault.schema_version(), 7);
+    assert_eq!(vault.schema_version(), 8);
     assert_eq!(vault.resolve(root.path()).unwrap(), project);
     let replay = vault.save_local(&project, &ticket, text).unwrap();
     assert_eq!(replay.fact_id, saved.fact_id);
@@ -1220,4 +1224,90 @@ fn revoking_save_invalidates_pending_tickets_and_receipts_even_after_regrant() {
     vault.save_local(&project, &local, text).unwrap();
     assert_eq!(vault.fact_count(&project).unwrap(), 3);
     assert_eq!(vault.fact_count(&other).unwrap(), 1);
+}
+
+#[test]
+fn pin_approval_survives_denied_correction_but_never_follows_scheduled_text() {
+    use pm_core::{Principal::Local, WriteMethod};
+    use pm_store::{PinChange, RevisionWrite};
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let foreign = vault.register(other.path(), true).unwrap();
+    let save = vault.begin_local_save(&project).unwrap();
+    let saved = vault
+        .save_local(&project, &save, "synthetic initial")
+        .unwrap();
+    let pin = PinChange {
+        fact_id: saved.fact_id,
+        revision_id: saved.revision_id,
+        enabled: true,
+    };
+    let begin = |vault: &mut Vault, scope| {
+        vault
+            .begin_write_checked(scope, Local, WriteMethod::Pin, || Ok(()))
+            .unwrap()
+    };
+    let denied = begin(&mut vault, &foreign);
+    assert!(matches!(
+        vault.set_pin_checked(&foreign, Local, &denied, &pin, || Ok(())),
+        Err(StoreError::NotFound)
+    ));
+    let first = begin(&mut vault, &project);
+    vault
+        .set_pin_checked(&project, Local, &first, &pin, || Ok(()))
+        .unwrap();
+    assert!(matches!(
+        vault.set_pin_checked(
+            &project,
+            Local,
+            &first,
+            &PinChange {
+                enabled: false,
+                ..pin
+            },
+            || Ok(())
+        ),
+        Err(StoreError::Conflict)
+    ));
+    let correction = vault
+        .begin_write_checked(&project, Local, WriteMethod::Correct, || Ok(()))
+        .unwrap();
+    let scheduled = || RevisionWrite::Correct {
+        fact_id: saved.fact_id,
+        text: "synthetic scheduled",
+        effective_at: "2099-01-01T00:00:00.000000Z",
+    };
+    assert!(matches!(
+        vault.write_revision_checked(&project, Local, &correction, scheduled(), || Err::<(), _>(
+            StoreError::Forbidden
+        )),
+        Err(StoreError::Forbidden)
+    ));
+    assert_eq!(vault.pins(&project, 1).unwrap().len(), 1);
+    vault
+        .write_revision_checked(&project, Local, &correction, scheduled(), || Ok(()))
+        .unwrap();
+    vault
+        .set_pin_checked(&project, Local, &first, &pin, || Ok(()))
+        .unwrap();
+    assert!(vault.pins(&project, 1).unwrap().is_empty());
+    let fresh = begin(&mut vault, &project);
+    vault
+        .set_pin_checked(&project, Local, &fresh, &pin, || Ok(()))
+        .unwrap();
+    vault.lock().unwrap();
+    let vault = Vault::unlock(&path, &keys).unwrap();
+    let boundary = time::macros::datetime!(2099-01-01 00:00 UTC);
+    assert_eq!(
+        vault
+            .pins_at(&project, boundary - time::Duration::MICROSECOND, 1)
+            .unwrap()[0]
+            .revision_id,
+        saved.revision_id
+    );
+    assert!(vault.pins_at(&project, boundary, 1).unwrap().is_empty());
 }

@@ -876,3 +876,93 @@ fn correction_requires_an_unlocked_local_session() {
     drop(client);
     worker.join().unwrap();
 }
+
+#[test]
+fn pin_confirms_only_the_current_revision_and_a_correction_clears_it() {
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let keys = Keys::default();
+    let dir = fixture.path().canonicalize().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let original = vault
+        .save_local(&project, &ticket, "synthetic pinned fact")
+        .unwrap();
+    let mut state = State::new(&dir);
+    state.vault = Some(vault);
+    let server = Arc::new(crate::Server::new(state));
+    let (mut client, worker) = observed_client(&server, |_| {});
+    let sid = open_session(&mut client, root.path());
+    let issue = |client: &mut BufReader<UnixStream>, method| {
+        let reply = exchange(
+            client,
+            "mutation.begin",
+            json!({"method":method}),
+            Some(&sid),
+        );
+        assert_eq!(reply["ok"], true);
+        reply["result"].clone()
+    };
+    let pins = |client: &mut BufReader<UnixStream>| {
+        let reply = exchange(client, "memory.pins", json!({}), Some(&sid));
+        assert_eq!(reply["ok"], true);
+        reply["result"]["facts"].as_array().unwrap().clone()
+    };
+    let fact = original.fact_id.to_string();
+    let revision = original.revision_id.to_string();
+    let ticket = issue(&mut client, "memory.pin");
+    let unknown =
+        json!({"fact_id":fact,"revision_id":pm_core::Id::new().to_string(),"enabled":true});
+    assert_eq!(
+        scoped_mutation(&mut client, &sid, &ticket, "memory.pin", &unknown)["error"]["code"],
+        "not_found"
+    );
+    let pin = json!({"fact_id":fact,"revision_id":revision,"enabled":true});
+    let receipt = scoped_mutation(&mut client, &sid, &ticket, "memory.pin", &pin);
+    assert_eq!(receipt["result"], pin);
+    assert_eq!(
+        scoped_mutation(&mut client, &sid, &ticket, "memory.pin", &pin)["result"],
+        pin
+    );
+    let rows = pins(&mut client);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["fact_id"], fact);
+    assert_eq!(rows[0]["revision_id"], revision);
+    assert!(rows[0]["text"].eq("synthetic pinned fact"));
+
+    let ticket = issue(&mut client, "memory.correct");
+    let future = scoped_mutation(
+        &mut client,
+        &sid,
+        &ticket,
+        "memory.correct",
+        &json!({"fact_id":fact,"text":"synthetic future","effective_at":"2099-01-02T00:00:00.000000Z"}),
+    );
+    assert_eq!(future["ok"], true);
+    assert_eq!(pins(&mut client).len(), 0);
+    let ticket = issue(&mut client, "memory.pin");
+    let not_current =
+        json!({"fact_id":fact,"revision_id":future["result"]["revision_id"],"enabled":true});
+    assert_eq!(
+        scoped_mutation(&mut client, &sid, &ticket, "memory.pin", &not_current)["error"]["code"],
+        "invalid"
+    );
+    assert_eq!(
+        scoped_mutation(&mut client, &sid, &ticket, "memory.pin", &pin)["result"],
+        pin
+    );
+    let ticket = issue(&mut client, "memory.pin");
+    let disable = json!({"fact_id":fact,"revision_id":revision,"enabled":false});
+    assert_eq!(
+        scoped_mutation(&mut client, &sid, &ticket, "memory.pin", &disable)["result"],
+        disable
+    );
+    assert_eq!(pins(&mut client).len(), 0);
+    drop(client);
+    worker.join().unwrap();
+}

@@ -109,7 +109,7 @@ fn killed_migration_rolls_back_and_can_retry() {
     let key = keys.load().unwrap();
     let db = keyed(&dir, &key).unwrap();
     db.execute_batch(
-        "BEGIN IMMEDIATE; DROP TABLE grants; DROP TABLE project_sequences; PRAGMA user_version=5; COMMIT",
+        "BEGIN IMMEDIATE; DROP TABLE pins; DROP TABLE grants; DROP TABLE project_sequences; PRAGMA user_version=5; COMMIT",
     )
     .unwrap();
     db.close().unwrap();

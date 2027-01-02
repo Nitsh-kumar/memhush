@@ -1,10 +1,12 @@
 mod grants;
+mod pins;
 mod tickets;
 pub use tickets::{RevisionReceipt, RevisionWrite, Ticket};
 #[cfg(test)]
 mod migration_tests;
 mod reads;
 use crate::{DatabaseKey, KeyProvider, StoreError, validate_directory};
+pub use pins::{PinChange, PinnedFact};
 use pm_core::{Id, Project, ProjectRoots};
 pub use reads::HistoryEntry;
 use rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
@@ -14,7 +16,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 const DATABASE: &str = "memory.db";
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 const FACTS: &str = "CREATE TABLE facts (
     project_id BLOB NOT NULL REFERENCES projects(id),
     id BLOB NOT NULL CHECK(length(id) = 16),
@@ -119,6 +121,8 @@ fn schema(db: &Connection, version: u32) -> Result<(), StoreError> {
         ("ticket_limit", tickets::PENDING, 5),
         ("project_sequences", PROJECT_SEQUENCES, 6),
         ("grants", grants::GRANTS, 7),
+        ("pins", pins::PINS, 8),
+        ("active_pin_order", pins::PIN_ORDER, 8),
     ] {
         if version < introduced {
             db.execute_batch(ddl).map_err(|_| StoreError::Locked)?;
