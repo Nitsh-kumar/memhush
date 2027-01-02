@@ -1,6 +1,6 @@
 use super::{Project, StoreError, Vault};
 use pm_core::{Host, Permission};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 pub(super) const GRANTS: &str = "CREATE TABLE grants (
     project_id BLOB NOT NULL REFERENCES projects(id),
@@ -9,7 +9,7 @@ pub(super) const GRANTS: &str = "CREATE TABLE grants (
     PRIMARY KEY(project_id,host,permission)
 ) STRICT";
 
-fn host_key(host: Host) -> Result<&'static str, StoreError> {
+pub(super) fn host_key(host: Host) -> Result<&'static str, StoreError> {
     match host {
         Host::ClaudeCode => Ok("claude_code"),
         Host::Codex => Ok("codex"),
@@ -28,6 +28,32 @@ fn permission_key(permission: Permission) -> &'static str {
     }
 }
 
+pub(super) fn allows(
+    db: &Connection,
+    project: &Project,
+    host: Host,
+    permission: Permission,
+) -> Result<bool, StoreError> {
+    let host = host_key(host)?;
+    let permission = permission_key(permission);
+    let generation = i64::try_from(project.generation).map_err(|_| StoreError::Invalid)?;
+    db.query_one(
+        "SELECT EXISTS(SELECT 1 FROM grants WHERE project_id=?1 AND host=?4 AND permission=?5)
+         FROM projects WHERE id=?1 AND generation=?2 AND root COLLATE BINARY=?3",
+        params![
+            project.id.as_bytes(),
+            generation,
+            project.canonical_root,
+            host,
+            permission
+        ],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|_| StoreError::Locked)?
+    .ok_or(StoreError::StaleGeneration)
+}
+
 impl Vault {
     /// Read the current grant for this project and host.
     /// # Errors
@@ -38,15 +64,7 @@ impl Vault {
         host: Host,
         permission: Permission,
     ) -> Result<bool, StoreError> {
-        let host = host_key(host)?;
-        let permission = permission_key(permission);
-        let generation = i64::try_from(project.generation).map_err(|_| StoreError::Invalid)?;
-        self.db.query_one(
-            "SELECT EXISTS(SELECT 1 FROM grants WHERE project_id=?1 AND host=?4 AND permission=?5)
-             FROM projects WHERE id=?1 AND generation=?2 AND root COLLATE BINARY=?3",
-            params![project.id.as_bytes(), generation, project.canonical_root, host, permission],
-            |row| row.get(0),
-        ).optional().map_err(|_| StoreError::Locked)?.ok_or(StoreError::StaleGeneration)
+        allows(&self.db, project, host, permission)
     }
 
     /// Persist an explicit local decision for one permission.
@@ -64,7 +82,7 @@ impl Vault {
             return Err(StoreError::Forbidden);
         }
         let host = host_key(host)?;
-        let permission = permission_key(permission);
+        let operation = permission_key(permission);
         let generation = i64::try_from(project.generation).map_err(|_| StoreError::Invalid)?;
         let tx = self.db.transaction().map_err(|_| StoreError::Locked)?;
         let current = tx.query_one(
@@ -81,8 +99,11 @@ impl Vault {
         } else {
             "DELETE FROM grants WHERE project_id=?1 AND host=?2 AND permission=?3"
         };
-        tx.execute(statement, params![project.id.as_bytes(), host, permission])
+        tx.execute(statement, params![project.id.as_bytes(), host, operation])
             .map_err(|_| StoreError::Locked)?;
+        if !enabled && permission == Permission::Save {
+            super::tickets::invalidate_adapter_saves(&tx, project.id, host)?;
+        }
         tx.commit().map_err(|_| StoreError::Locked)
     }
 }

@@ -75,6 +75,13 @@ pub enum Host {
     LocalCli,
 }
 
+/// Authority bound to a daemon session after enrollment and scope validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Principal {
+    Local,
+    Adapter { host: Host, adapter_id: Id },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Permission {
     Save,

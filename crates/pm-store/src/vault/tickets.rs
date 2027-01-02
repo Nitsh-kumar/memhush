@@ -1,5 +1,6 @@
 use super::{Id, Project, StoreError, Vault};
-use rusqlite::params;
+use pm_core::{Permission, Principal};
+use rusqlite::{Connection, params};
 use time::{Duration, OffsetDateTime, macros::format_description};
 
 pub(super) const TICKETS: &str = "CREATE TABLE tickets (
@@ -30,23 +31,58 @@ fn utc(at: OffsetDateTime) -> Result<String, StoreError> {
     .map_err(|_| StoreError::Locked)
 }
 
+fn save_principal(
+    db: &Connection,
+    project: &Project,
+    principal: Principal,
+) -> Result<String, StoreError> {
+    match principal {
+        Principal::Local => Ok("local".to_owned()),
+        Principal::Adapter { host, adapter_id } => {
+            if !super::grants::allows(db, project, host, Permission::Save)? {
+                return Err(StoreError::Forbidden);
+            }
+            let host = super::grants::host_key(host)?;
+            Ok(format!("{host}:{adapter_id}"))
+        }
+    }
+}
+
+pub(super) fn invalidate_adapter_saves(
+    db: &Connection,
+    project: Id,
+    host: &str,
+) -> Result<(), StoreError> {
+    let prefix = format!("{host}:");
+    db.execute(
+        "UPDATE tickets SET state='invalidated',fingerprint=NULL,fact_id=NULL,revision_id=NULL
+         WHERE project_id=?1 AND substr(principal,1,length(?2))=?2
+           AND method='memory.save' AND state IN ('pending','committed')",
+        params![project.as_bytes(), prefix],
+    )
+    .map_err(|_| StoreError::Locked)?;
+    Ok(())
+}
+
 impl Vault {
     /// Issue an encrypted local save ticket. Pending capacity spans all projects.
     /// # Errors
     /// Rejects stale scopes, exhausted capacity and failed commits.
     pub fn begin_local_save(&mut self, project: &Project) -> Result<Ticket, StoreError> {
-        self.begin_local_save_checked(project, || Ok(()))
+        self.begin_save_checked(project, Principal::Local, || Ok(()))
     }
 
     /// Issue a ticket while holding the returned authorization through commit.
     /// # Errors
     /// Rejects stale scopes, exhausted capacity, denied authorization and failed commits.
-    pub fn begin_local_save_checked<G>(
+    pub fn begin_save_checked<G>(
         &mut self,
         project: &Project,
+        principal: Principal,
         authorize_commit: impl FnOnce() -> Result<G, StoreError>,
     ) -> Result<Ticket, StoreError> {
         let tx = self.db.transaction().map_err(|_| StoreError::Locked)?;
+        let principal = save_principal(&tx, project, principal)?;
         let now = OffsetDateTime::now_utc();
         let generation = i64::try_from(project.generation).map_err(|_| StoreError::Invalid)?;
         let id = Id::new();
@@ -55,8 +91,8 @@ impl Vault {
             .map_err(|_| StoreError::Locked)?;
         let pending: i64 = tx
             .query_one(
-                "SELECT count(*) FROM tickets WHERE principal='local' AND state='pending'",
-                [],
+                "SELECT count(*) FROM tickets WHERE principal=?1 AND state='pending'",
+                [&principal],
                 |row| row.get(0),
             )
             .map_err(|_| StoreError::Locked)?;
@@ -66,14 +102,15 @@ impl Vault {
         let inserted = tx
             .execute(
                 "INSERT INTO tickets(id,project_id,generation,principal,method,deadline,state)
-            SELECT ?1,id,generation,'local','memory.save',?2,'pending' FROM projects
+            SELECT ?1,id,generation,?6,'memory.save',?2,'pending' FROM projects
             WHERE id=?3 AND generation=?4 AND root COLLATE BINARY=?5",
                 params![
                     id.as_bytes(),
                     expires_at,
                     project.id.as_bytes(),
                     generation,
-                    project.canonical_root
+                    project.canonical_root,
+                    principal
                 ],
             )
             .map_err(|_| StoreError::Locked)?;
@@ -106,15 +143,16 @@ impl Vault {
         ticket: &Ticket,
         text: &str,
     ) -> Result<SaveReceipt, StoreError> {
-        self.save_local_checked(project, ticket, text, || Ok(()))
+        self.save_checked(project, Principal::Local, ticket, text, || Ok(()))
     }
 
     /// Hold the returned authorization through the effect and receipt commit.
     /// # Errors
     /// Rejects invalid or unauthorized operations, ticket binding failures and conflicts.
-    pub fn save_local_checked<G>(
+    pub fn save_checked<G>(
         &mut self,
         project: &Project,
+        principal: Principal,
         ticket: &Ticket,
         text: &str,
         authorize_commit: impl FnOnce() -> Result<G, StoreError>,
@@ -138,10 +176,11 @@ impl Vault {
         if !current {
             return Err(StoreError::StaleGeneration);
         }
+        let principal = save_principal(&tx, project, principal)?;
         let (state,stored,fact,revision)=tx.query_one(
             "SELECT state,fingerprint,fact_id,revision_id FROM tickets WHERE id=?1 AND project_id=?2
-             AND generation=?3 AND principal='local' AND method='memory.save' AND deadline=?4 AND deadline>?5",
-            params![ticket.id.as_bytes(),project.id.as_bytes(),generation,ticket.expires_at,now],
+             AND generation=?3 AND principal=?6 AND method='memory.save' AND deadline=?4 AND deadline>?5",
+            params![ticket.id.as_bytes(),project.id.as_bytes(),generation,ticket.expires_at,now,principal],
             |r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<[u8;32]>>(1)?,r.get::<_,Option<[u8;16]>>(2)?,r.get::<_,Option<[u8;16]>>(3)?))
         ).optional().map_err(|_|StoreError::Locked)?.ok_or(StoreError::ExpiredMutation)?;
         // The method is bound separately. Its only parameter is exact UTF-8 text.
@@ -169,8 +208,8 @@ impl Vault {
         let sequence = super::next_sequence(&tx, project.id)?;
         tx.execute(
             "INSERT INTO revisions(project_id,fact_id,id,sequence,text,source,effective_at,recorded_at)
-             VALUES(?1,?2,?3,?4,?5,'local',?6,?6)",
-            params![project.id.as_bytes(),fact_id.as_bytes(),revision_id.as_bytes(),sequence,text,now],
+             VALUES(?1,?2,?3,?4,?5,?7,?6,?6)",
+            params![project.id.as_bytes(),fact_id.as_bytes(),revision_id.as_bytes(),sequence,text,now,principal],
         )
         .map_err(|_| StoreError::Locked)?;
         let changed = tx

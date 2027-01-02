@@ -574,3 +574,122 @@ fn lock_close_error_leaves_the_daemon_disabled() {
         worker.join().unwrap();
     }
 }
+
+#[test]
+fn queued_adapter_save_cannot_commit_after_a_scoped_revocation() {
+    use pm_core::{Host, Id, Permission};
+    use std::sync::mpsc::channel;
+
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let keys = Keys::default();
+    let dir = fixture.path().canonicalize().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let host = Host::ClaudeCode;
+    vault
+        .set_grant(&project, host, Permission::Save, true, true)
+        .unwrap();
+    let mut state = State::new(&dir);
+    state.vault = Some(vault);
+    let server = Arc::new(crate::Server::new(state));
+
+    let (save_ready, save_waiting) = channel();
+    let (mut adapter, adapter_worker) = observed_client(&server, move |event| {
+        if event == "queued" {
+            save_ready.send(()).unwrap();
+        }
+    });
+    let sid = open_session(&mut adapter, root.path());
+    bind_adapter_fixture(&server, &sid, host);
+    let issued = exchange(
+        &mut adapter,
+        "mutation.begin",
+        json!({"method":"memory.save"}),
+        Some(&sid),
+    );
+    assert_eq!(issued["ok"], true);
+    let ticket = &issued["result"];
+    for (method, params) in [
+        ("memory.status", json!({})),
+        ("memory.history", json!({"fact_id":Id::new().to_string()})),
+    ] {
+        assert_eq!(
+            exchange(&mut adapter, method, params, Some(&sid))["error"]["code"],
+            "forbidden"
+        );
+    }
+    for _ in 0..4 {
+        save_waiting.recv_timeout(WAIT).unwrap();
+    }
+
+    let (health_ready, health_waiting) = channel();
+    let (resume_health, health_resume) = channel();
+    let (mut active, active_worker) = observed_client(&server, move |event| {
+        if event == "before_delivery" {
+            health_ready.send(()).unwrap();
+            health_resume.recv_timeout(WAIT).unwrap();
+        }
+    });
+    send(
+        &mut active,
+        &json!({"id":"health","v":1,"method":"memory.health","params":{}}),
+    );
+    health_waiting.recv_timeout(WAIT).unwrap();
+    let mut save = json!({"id":"save","v":1,"session":sid,"method":"memory.save",
+        "mutation_id":ticket["mutation_id"],"generation":ticket["generation"],
+        "expires_at":ticket["expires_at"],"params":{"text":"synthetic revoked save"}});
+    send(&mut adapter, &save);
+    save_waiting.recv_timeout(WAIT).unwrap();
+    let change_grant = |granted| {
+        server
+            .state
+            .lock()
+            .unwrap()
+            .vault
+            .as_mut()
+            .unwrap()
+            .set_grant(&project, host, Permission::Save, granted, true)
+            .unwrap();
+    };
+    change_grant(false);
+    resume_health.send(()).unwrap();
+    assert_eq!(receive(&mut active)["ok"], true);
+    assert_eq!(receive(&mut adapter), crate::failure("save", "forbidden"));
+
+    change_grant(true);
+    save["id"] = json!("retry");
+    send(&mut adapter, &save);
+    assert_eq!(
+        receive(&mut adapter),
+        crate::failure("retry", "expired_mutation")
+    );
+    for (client, worker) in [(adapter, adapter_worker), (active, active_worker)] {
+        drop(client);
+        worker.join().unwrap();
+    }
+    let state = server.state.lock().unwrap();
+    assert_eq!(
+        state.vault.as_ref().unwrap().fact_count(&project).unwrap(),
+        0
+    );
+}
+
+fn bind_adapter_fixture(server: &crate::Server, sid: &str, host: pm_core::Host) {
+    // Install a trusted fixture identity without adding public enrollment.
+    server
+        .state
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut(&sid.parse::<pm_core::Id>().unwrap())
+        .unwrap()
+        .principal = pm_core::Principal::Adapter {
+        host,
+        adapter_id: pm_core::Id::new(),
+    };
+}

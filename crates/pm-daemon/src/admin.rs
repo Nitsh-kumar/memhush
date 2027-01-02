@@ -1,5 +1,5 @@
 mod history;
-use pm_core::{Id, Project};
+use pm_core::{Id, Principal, Project};
 use pm_store::{DatabaseKey, KeyProvider, StoreError, Vault};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -46,6 +46,7 @@ impl KeyProvider for LocalKeys {
 struct Session {
     directory: PathBuf,
     project: Project,
+    principal: Principal,
 }
 
 pub struct State {
@@ -103,6 +104,7 @@ impl State {
                 return Err(StoreError::Forbidden);
             }
             let project = &session.project;
+            let principal = session.principal;
             if !vault
                 .resolve(&session.directory)
                 .is_ok_and(|current| current == *project)
@@ -117,7 +119,7 @@ impl State {
             };
             return match method {
                 "mutation.begin" if params == &json!({"method":"memory.save"}) => {
-                    let ticket = vault.begin_local_save_checked(project, authorize_commit)?;
+                    let ticket = vault.begin_save_checked(project, principal, authorize_commit)?;
                     Ok(
                         json!({"mutation_id":ticket.id.to_string(),"generation":ticket.generation,"expires_at":ticket.expires_at}),
                     )
@@ -135,43 +137,59 @@ impl State {
                     };
                     let text = params["text"].as_str().ok_or(StoreError::Invalid)?;
                     let receipt =
-                        vault.save_local_checked(project, &ticket, text, authorize_commit)?;
+                        vault.save_checked(project, principal, &ticket, text, authorize_commit)?;
                     Ok(
                         json!({"fact_id":receipt.fact_id.to_string(),"revision_id":receipt.revision_id.to_string()}),
                     )
                 }
-                "memory.history" => history::page(vault, project, request),
-                "memory.status" if params == &json!({}) => Ok(json!({
-                    "fact_count":vault.fact_count(project)?,
-                    "generation":project.generation,
-                    "search_modes":[]
-                })),
+                "memory.history" if principal == Principal::Local => {
+                    history::page(vault, project, request)
+                }
+                "memory.status" if principal == Principal::Local && params == &json!({}) => {
+                    Ok(json!({
+                        "fact_count":vault.fact_count(project)?,
+                        "generation":project.generation,
+                        "search_modes":[]
+                    }))
+                }
+                "memory.history" | "memory.status" if principal != Principal::Local => {
+                    Err(StoreError::Forbidden)
+                }
                 _ => Err(StoreError::Invalid),
             };
         }
         if method == "session.open" {
-            let vault = self.vault.as_ref().ok_or(StoreError::Locked)?;
-            if params["role"] != "local" {
-                return Err(StoreError::Forbidden);
-            }
-            let root = params["root"].as_str().ok_or(StoreError::Invalid)?;
-            if params.as_object().is_none_or(|p| p.len() != 2) {
-                return Err(StoreError::Invalid);
-            }
-            let project = vault.resolve(Path::new(root))?;
-            let id = Id::new();
-            let result = json!({"session":id.to_string(),"generation":project.generation});
-            self.sessions.insert(
-                id,
-                Session {
-                    directory: PathBuf::from(root),
-                    project,
-                },
-            );
-            *bound = Some(id);
-            return Ok(result);
+            return self.open_local_session(params, bound);
         }
         self.bootstrap(method, params)
+    }
+
+    fn open_local_session(
+        &mut self,
+        params: &Value,
+        bound: &mut Option<Id>,
+    ) -> Result<Value, StoreError> {
+        let vault = self.vault.as_ref().ok_or(StoreError::Locked)?;
+        if params["role"] != "local" {
+            return Err(StoreError::Forbidden);
+        }
+        let root = params["root"].as_str().ok_or(StoreError::Invalid)?;
+        if params.as_object().is_none_or(|p| p.len() != 2) {
+            return Err(StoreError::Invalid);
+        }
+        let project = vault.resolve(Path::new(root))?;
+        let id = Id::new();
+        let result = json!({"session":id.to_string(),"generation":project.generation});
+        self.sessions.insert(
+            id,
+            Session {
+                directory: PathBuf::from(root),
+                project,
+                principal: Principal::Local,
+            },
+        );
+        *bound = Some(id);
+        Ok(result)
     }
 
     fn bootstrap(&mut self, method: &str, params: &Value) -> Result<Value, StoreError> {

@@ -1068,3 +1068,156 @@ fn v6_upgrade_preserves_receipts_and_denies_grants_by_default() {
         );
     }
 }
+
+#[test]
+fn synthetic_adapter_save_binds_permission_scope_and_principal() {
+    use pm_core::{Host, Id, Permission, Principal};
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let other_root = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let other = vault.register(other_root.path(), true).unwrap();
+    let host = Host::ClaudeCode;
+    let adapter_id = Id::new();
+    let principal = Principal::Adapter { host, adapter_id };
+    let second = Principal::Adapter {
+        host,
+        adapter_id: Id::new(),
+    };
+    let text = "synthetic adapter fact";
+    assert!(matches!(
+        vault.begin_save_checked(&project, principal, || Ok(())),
+        Err(StoreError::Forbidden)
+    ));
+    vault
+        .set_grant(&project, host, Permission::Recall, true, true)
+        .unwrap();
+    assert!(matches!(
+        vault.begin_save_checked(&project, principal, || Ok(())),
+        Err(StoreError::Forbidden)
+    ));
+    vault
+        .set_grant(&project, host, Permission::Save, true, true)
+        .unwrap();
+    let ticket = vault
+        .begin_save_checked(&project, principal, || Ok(()))
+        .unwrap();
+    assert!(matches!(
+        vault.begin_save_checked(&other, principal, || Ok(())),
+        Err(StoreError::Forbidden)
+    ));
+    assert!(matches!(
+        vault.save_checked(&project, second, &ticket, text, || Ok(())),
+        Err(StoreError::ExpiredMutation)
+    ));
+    assert!(matches!(
+        vault.save_local(&project, &ticket, text),
+        Err(StoreError::ExpiredMutation)
+    ));
+    vault.lock().unwrap();
+
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let receipt = vault
+        .save_checked(&project, principal, &ticket, text, || Ok(()))
+        .unwrap();
+    let replay = vault
+        .save_checked(&project, principal, &ticket, text, || Ok(()))
+        .unwrap();
+    assert_eq!(replay.fact_id, receipt.fact_id);
+    assert_eq!(replay.revision_id, receipt.revision_id);
+    assert_eq!(vault.fact_count(&project).unwrap(), 1);
+    assert_eq!(vault.fact_count(&other).unwrap(), 0);
+    let saved = vault
+        .next_revision(&project, receipt.fact_id, 0)
+        .unwrap()
+        .unwrap();
+    assert!(saved.text.eq(text));
+    assert_eq!(saved.source, format!("claude_code:{adapter_id}"));
+}
+
+#[test]
+fn revoking_save_invalidates_pending_tickets_and_receipts_even_after_regrant() {
+    use pm_core::{Host, Id, Permission, Principal};
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let other_root = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let other = vault.register(other_root.path(), true).unwrap();
+    let host = Host::ClaudeCode;
+    let principal = Principal::Adapter {
+        host,
+        adapter_id: Id::new(),
+    };
+    let other_host = Principal::Adapter {
+        host: Host::Codex,
+        adapter_id: Id::new(),
+    };
+    for scope in [&project, &other] {
+        vault
+            .set_grant(scope, host, Permission::Save, true, true)
+            .unwrap();
+    }
+    vault
+        .set_grant(&project, Host::Codex, Permission::Save, true, true)
+        .unwrap();
+    let pending = vault
+        .begin_save_checked(&project, principal, || Ok(()))
+        .unwrap();
+    let committed = vault
+        .begin_save_checked(&project, principal, || Ok(()))
+        .unwrap();
+    let foreign = vault
+        .begin_save_checked(&other, principal, || Ok(()))
+        .unwrap();
+    let separate_host = vault
+        .begin_save_checked(&project, other_host, || Ok(()))
+        .unwrap();
+    let local = vault.begin_local_save(&project).unwrap();
+    let text = "synthetic revocation";
+    vault
+        .save_checked(&project, principal, &committed, text, || Ok(()))
+        .unwrap();
+    vault
+        .set_grant(&project, host, Permission::Recall, false, true)
+        .unwrap();
+    assert!(
+        vault
+            .save_checked(&project, principal, &committed, text, || Ok(()))
+            .is_ok()
+    );
+    vault
+        .set_grant(&project, host, Permission::Save, false, true)
+        .unwrap();
+    for ticket in [&pending, &committed] {
+        assert!(matches!(
+            vault.save_checked(&project, principal, ticket, text, || Ok(())),
+            Err(StoreError::Forbidden)
+        ));
+    }
+    vault.lock().unwrap();
+
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    vault
+        .set_grant(&project, host, Permission::Save, true, true)
+        .unwrap();
+    for ticket in [&pending, &committed] {
+        assert!(matches!(
+            vault.save_checked(&project, principal, ticket, text, || Ok(())),
+            Err(StoreError::ExpiredMutation)
+        ));
+    }
+    assert_eq!(vault.fact_count(&project).unwrap(), 1);
+    vault
+        .save_checked(&other, principal, &foreign, text, || Ok(()))
+        .unwrap();
+    vault
+        .save_checked(&project, other_host, &separate_host, text, || Ok(()))
+        .unwrap();
+    vault.save_local(&project, &local, text).unwrap();
+    assert_eq!(vault.fact_count(&project).unwrap(), 3);
+    assert_eq!(vault.fact_count(&other).unwrap(), 1);
+}
