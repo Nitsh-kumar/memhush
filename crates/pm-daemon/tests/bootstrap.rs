@@ -7,7 +7,9 @@ use std::os::unix::{fs::PermissionsExt, net::UnixStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use support::{Daemon, Fixture, call, check_private, local_session, scoped, spawn, submit};
+use support::{
+    Daemon, Fixture, build_cli, call, check_private, local_session, scoped, spawn, submit,
+};
 
 fn launch(root: &Path) -> (Daemon, BufReader<UnixStream>) {
     launch_with_chain(root, root)
@@ -167,34 +169,83 @@ fn missing_and_wrong_keychains_preserve_the_original_store() {
     assert!(call(&mut client, "admin.register", register)["result"].eq(&identity));
 }
 
-// Cargo only exports CARGO_BIN_EXE for binaries in this package. Resolve the
-// sibling CLI from Cargo's build output, including with custom target paths.
-fn build_cli() -> std::path::PathBuf {
-    let build = Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "--offline",
-            "--locked",
-            "-p",
-            "pm-cli",
-            "--message-format=json",
-        ])
-        .output()
-        .unwrap();
-    assert!(build.status.success(), "CLI build failed");
-    String::from_utf8(build.stdout)
-        .unwrap()
-        .lines()
-        .find_map(|line| {
-            let artifact: Value = serde_json::from_str(line).ok()?;
-            if artifact["target"]["name"] != "memhush" {
-                return None;
-            }
-            artifact["executable"]
+#[test]
+fn cli_save_accepts_only_explicit_text_in_a_registered_project() {
+    let cli = build_cli();
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let unknown = tempfile::tempdir().unwrap();
+    let (_daemon, mut admin) = launch(&dir);
+    assert_eq!(
+        call(&mut admin, "admin.init", json!({"accept_key_loss":true}))["ok"],
+        true
+    );
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    assert_eq!(
+        call(
+            &mut admin,
+            "admin.register",
+            json!({"root":project.path(),"confirmed":true})
+        )["ok"],
+        true
+    );
+    let run = |root: &Path, text: &[u8]| {
+        let mut child = Command::new(&cli)
+            .arg("save")
+            .current_dir(root)
+            .env("MEMHUSH_SOCKET", dir.join("test.sock"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(text).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let text = "synthetic-project-explicit save 🐦\n";
+    let result = run(project.path(), text.as_bytes());
+    assert_eq!(result.status.code(), Some(0));
+    check_private(&result.stdout);
+    check_private(&result.stderr);
+    let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(receipt.as_object().unwrap().len(), 2);
+    for key in ["fact_id", "revision_id"] {
+        assert!(
+            receipt[key]
                 .as_str()
-                .map(std::path::PathBuf::from)
-        })
-        .expect("missing CLI binary")
+                .unwrap()
+                .parse::<pm_core::Id>()
+                .is_ok()
+        );
+    }
+    for (root, invalid) in [
+        (unknown.path(), text.as_bytes()),
+        (project.path(), b"".as_slice()),
+        (project.path(), b"\xff".as_slice()),
+        (project.path(), &[b'x'; 8193]),
+    ] {
+        let result = run(root, invalid);
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(result.stdout.len(), 0);
+        check_private(&result.stderr);
+    }
+    let (mut client, sid) = local_session(&dir, project.path());
+    assert_eq!(
+        scoped(&mut client, "memory.status", json!({}), Some(&sid))["result"]["fact_count"],
+        1
+    );
+    let history = scoped(
+        &mut client,
+        "memory.history",
+        json!({"fact_id":receipt["fact_id"]}),
+        Some(&sid),
+    );
+    let rows = history["result"]["revisions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["revision_id"], receipt["revision_id"]);
+    assert!(rows[0]["text"].eq(text));
+    assert_eq!(rows[0]["source"], "local");
 }
 
 #[test]

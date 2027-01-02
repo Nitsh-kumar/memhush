@@ -167,3 +167,33 @@ pub fn submit(client: &mut BufReader<UnixStream>, sid: &str, ticket: &Value, tex
     assert_eq!(result["v"], 1);
     result
 }
+
+// Cargo only exports CARGO_BIN_EXE for binaries in this package. Resolve the
+// sibling CLI from Cargo's build output, including with custom target paths.
+pub fn build_cli() -> std::path::PathBuf {
+    let build = Command::new(env!("CARGO"))
+        .args([
+            "build",
+            "--offline",
+            "--locked",
+            "-p",
+            "pm-cli",
+            "--message-format=json",
+        ])
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "CLI build failed");
+    String::from_utf8(build.stdout)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            let artifact: Value = serde_json::from_str(line).ok()?;
+            if artifact["target"]["name"] != "memhush" {
+                return None;
+            }
+            artifact["executable"]
+                .as_str()
+                .map(std::path::PathBuf::from)
+        })
+        .expect("missing CLI binary")
+}

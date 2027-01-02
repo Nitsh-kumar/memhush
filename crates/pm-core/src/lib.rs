@@ -8,8 +8,10 @@ pub const TICKET_LIFETIME_HOURS: i64 = 24;
 /// Explicit facts are nonempty UTF-8 strings of at most 8 KiB.
 #[must_use]
 pub fn valid_text(text: &str) -> bool {
-    !text.is_empty() && text.len() <= 8192
+    !text.is_empty() && text.len() <= MAX_TEXT_BYTES
 }
+
+pub const MAX_TEXT_BYTES: usize = 8192;
 mod private;
 pub use private::{private as owner_only, validate_directory};
 mod scope;

@@ -1,5 +1,6 @@
-//! Local administrative client. No direct access to the store or Keychain.
+//! Local client. The daemon owns storage and key access.
 mod admin;
+mod facts;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -57,20 +58,26 @@ fn connect() -> io::Result<UnixStream> {
 }
 
 fn request<T: serde::de::DeserializeOwned>(method: &str, params: &Value) -> io::Result<T> {
+    request_on(
+        &mut BufReader::new(connect()?),
+        json!({"method":method,"params":params}),
+    )
+}
+
+fn request_on<T: serde::de::DeserializeOwned>(
+    stream: &mut BufReader<UnixStream>,
+    mut request: Value,
+) -> io::Result<T> {
     let id = pm_core::Id::new().to_string();
-    let frame = format!(
-        "{}\n",
-        json!({"v":1,"method":method,"params":params,"id":id})
-    );
+    request["v"] = json!(1);
+    request["id"] = json!(id);
+    let frame = format!("{request}\n");
     if frame.len() > LIMIT {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut stream = connect()?;
-    stream.write_all(frame.as_bytes())?;
+    stream.get_mut().write_all(frame.as_bytes())?;
     let mut line = Vec::new();
-    BufReader::new(stream)
-        .take(LIMIT as u64)
-        .read_until(b'\n', &mut line)?;
+    stream.take(LIMIT as u64).read_until(b'\n', &mut line)?;
     if line.last() != Some(&b'\n') || !line.trim_ascii_start().starts_with(b"{") {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -107,16 +114,30 @@ fn main() {
         (Some("init"), None) => admin::init(),
         (Some("unlock"), None) => admin::unlock(),
         (Some("lock"), None) => admin::lock(),
+        (Some("save"), None) => facts::save(None),
+        (Some("save"), Some(flag)) if flag == "--ticket" => {
+            match args.next().filter(|_| args.next().is_none()) {
+                Some(ticket) => match ticket.to_str() {
+                    Some(ticket) => facts::save(Some(ticket)),
+                    None => usage(),
+                },
+                None => usage(),
+            }
+        }
         (Some("register"), Some(path)) if args.next().is_none() => {
             admin::register(std::path::Path::new(&path))
         }
-        _ => {
-            eprintln!("usage: memhush <status|doctor|init|unlock|lock|register ROOT>");
-            std::process::exit(2);
-        }
+        _ => usage(),
     };
     if result.is_err() {
         eprintln!("Request unconfirmed. Check daemon availability and private socket settings.");
         std::process::exit(1);
     }
+}
+
+fn usage() -> ! {
+    eprintln!(
+        "usage: memhush <status|doctor|init|unlock|lock|register ROOT|save [--ticket TICKET]>"
+    );
+    std::process::exit(2);
 }

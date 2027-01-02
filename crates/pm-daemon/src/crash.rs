@@ -2,11 +2,50 @@
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-use serde_json::json;
-use std::io::Read;
-use std::process::Command;
+use serde_json::{Value, json};
+use std::io::{BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
-use support::{Fixture, call, local_session, scoped, send_save, spawn, submit};
+use support::{
+    Daemon, Fixture, build_cli, call, check_private, local_session, scoped, send_save, spawn,
+    submit,
+};
+
+fn launch(dir: &Path, mode: &str) -> (Daemon, BufReader<UnixStream>) {
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "crash::kill_after_commit_before_reply"])
+        .env("MEMHUSH_CRASH_CHILD", mode);
+    spawn(dir, dir, &mut cmd)
+}
+
+fn initialize_project(admin: &mut BufReader<UnixStream>, root: &Path) {
+    assert_eq!(
+        call(admin, "admin.init", json!({"accept_key_loss":true}))["ok"],
+        true
+    );
+    assert_eq!(call(admin, "admin.unlock", json!({}))["ok"], true);
+    assert_eq!(
+        call(
+            admin,
+            "admin.register",
+            json!({"root":root,"confirmed":true})
+        )["ok"],
+        true
+    );
+}
+
+fn wait_for_commit(dir: &Path) {
+    let marker = dir.join("committed");
+    for _ in 0..200 {
+        if marker.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("commit boundary was not reached");
+}
 
 #[test]
 fn kill_after_commit_before_reply() {
@@ -17,26 +56,8 @@ fn kill_after_commit_before_reply() {
     let fixture = Fixture::new();
     let dir = fixture.0.path().canonicalize().unwrap();
     let project = tempfile::tempdir().unwrap();
-    let launch = |mode: &str| {
-        let mut cmd = Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", "crash::kill_after_commit_before_reply"])
-            .env("MEMHUSH_CRASH_CHILD", mode);
-        spawn(&dir, &dir, &mut cmd)
-    };
-    let (daemon, mut admin) = launch("pause");
-    assert_eq!(
-        call(&mut admin, "admin.init", json!({"accept_key_loss":true}))["ok"],
-        true
-    );
-    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
-    assert_eq!(
-        call(
-            &mut admin,
-            "admin.register",
-            json!({"root":project.path(),"confirmed":true})
-        )["ok"],
-        true
-    );
+    let (daemon, mut admin) = launch(&dir, "pause");
+    initialize_project(&mut admin, project.path());
     let (mut client, sid) = local_session(&dir, project.path());
     let ticket = scoped(
         &mut client,
@@ -47,17 +68,10 @@ fn kill_after_commit_before_reply() {
         .clone();
     let text = "synthetic-project-lost-reply";
     send_save(&mut client, &sid, &ticket, text);
-    let marker = dir.join("committed");
-    for _ in 0..200 {
-        if marker.exists() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(marker.exists(), "commit boundary was not reached");
+    wait_for_commit(&dir);
     drop(daemon);
     assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
-    let (_daemon, mut admin) = launch("recover");
+    let (_daemon, mut admin) = launch(&dir, "recover");
     assert_eq!(
         call(&mut admin, "memory.health", json!({}))["result"]["locked"],
         true
@@ -89,6 +103,89 @@ fn kill_after_commit_before_reply() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["revision_id"], receipt["revision_id"]);
     assert!(rows[0]["text"].eq(text));
+}
+
+#[test]
+fn cli_retries_a_lost_save_reply_with_the_original_ticket() {
+    let cli = build_cli();
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let (daemon, mut admin) = launch(&dir, "pause");
+    initialize_project(&mut admin, project.path());
+    let text = "synthetic-project-cli-lost-reply";
+    let submit_cli = |input: &str, ticket: Option<&str>| {
+        let mut command = Command::new(&cli);
+        command.arg("save");
+        if let Some(ticket) = ticket {
+            command.args(["--ticket", ticket]);
+        }
+        let mut child = command
+            .current_dir(project.path())
+            .env("MEMHUSH_SOCKET", dir.join("test.sock"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child
+    };
+    let client = submit_cli(text, None);
+    wait_for_commit(&dir);
+    drop(daemon);
+    let lost = client.wait_with_output().unwrap();
+    assert_eq!(lost.status.code(), Some(1));
+    assert_eq!(lost.stdout.len(), 0);
+    check_private(&lost.stderr);
+    let diagnostics = String::from_utf8(lost.stderr).unwrap();
+    let ticket = diagnostics
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("To retry with the same text, use memhush save --ticket ")
+        })
+        .expect("the CLI lost the original ticket");
+    assert!(ticket.starts_with("1:"));
+
+    let (_daemon, mut admin) = launch(&dir, "recover");
+    assert_eq!(
+        call(&mut admin, "memory.health", json!({}))["result"]["locked"],
+        true
+    );
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    let (mut client, sid) = local_session(&dir, project.path());
+    let mut count = || {
+        scoped(&mut client, "memory.status", json!({}), Some(&sid))["result"]["fact_count"].clone()
+    };
+    assert_eq!(count(), 1);
+    let receipt = |output: Output| {
+        assert_eq!(output.status.code(), Some(0));
+        check_private(&output.stdout);
+        check_private(&output.stderr);
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let retry = || receipt(submit_cli(text, Some(ticket)).wait_with_output().unwrap());
+    let accepted = retry();
+    assert!(
+        accepted["fact_id"]
+            .as_str()
+            .unwrap()
+            .parse::<pm_core::Id>()
+            .is_ok()
+    );
+    assert_eq!(retry(), accepted);
+    let changed = submit_cli("synthetic-project-changed", Some(ticket))
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(changed.status.code(), Some(1));
+    assert_eq!(changed.stdout.len(), 0);
+    check_private(&changed.stderr);
+    assert_eq!(count(), 1);
 }
 
 pub(super) fn before_delivery(reply: &serde_json::Value) {
