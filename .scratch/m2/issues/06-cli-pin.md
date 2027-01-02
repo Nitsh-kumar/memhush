@@ -1,5 +1,5 @@
 # Confirm exact revisions from the CLI
-Status: ready-for-agent
+Status: verified
 Scope: crates/pm-cli
 Blocked by: 04-cli-lifecycle
 
