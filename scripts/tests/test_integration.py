@@ -128,6 +128,15 @@ class Worktrees(unittest.TestCase):
         self.git("tag", "main", verified)
         self.fleet("start", "one", "--base", verified, error="current main")
 
+    def test_dispatch_excludes_tickets_outside_the_snapshot_layout(self):
+        nested = self.root / ".scratch/archive/.scratch/m1/issues"
+        nested.mkdir(parents=True)
+        (nested / "deep.md").write_text(
+            "# Archived\nStatus: ready-for-agent\nScope: deep\nBlocked by:\n"
+        )
+        self.commit()
+        self.fleet("start", "deep", error="Unknown ticket deep")
+
     def test_audit_ignores_worker_ticket_edits(self):
         self.fleet("start", "one")
         (self.worker / ".scratch/m1/issues/one.md").write_text("Status: ready-for-agent\nScope: .scratch\n")

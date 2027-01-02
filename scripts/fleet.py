@@ -40,7 +40,10 @@ def load(base=None):
         paths = sorted(Path(".scratch").glob("*/issues/*.md"))
     else:
         names = git("ls-tree", "-r", "--name-only", "-z", base, "--", ".scratch").split("\0")
-        paths = [Path(name) for name in names if Path(name).match(".scratch/*/issues/*.md")]
+        paths = [
+            path for path in map(Path, names)
+            if len(path.parts) == 4 and path.match(".scratch/*/issues/*.md")
+        ]
     for path in paths:
         fields = header(path, None if base is None else git("show", f"{base}:{path.as_posix()}"))
         if "Scope" not in fields:
