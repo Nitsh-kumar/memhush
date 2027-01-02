@@ -1,5 +1,5 @@
 # Grant preservation through interrupted migration
-Status: ready-for-agent
+Status: verified
 Scope: crates/pm-store/src/vault/migration_tests.rs
 Blocked by: 05-revision-cutoffs
 

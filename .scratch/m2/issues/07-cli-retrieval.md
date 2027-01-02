@@ -1,5 +1,5 @@
 # Local CLI search and recall
-Status: ready-for-agent
+Status: verified
 Scope: crates/pm-cli
 Blocked by: 06-cli-pin
 
