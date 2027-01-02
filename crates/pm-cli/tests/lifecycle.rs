@@ -406,3 +406,115 @@ fn pin_never_confirms_a_receipt_with_duplicate_fields() {
         "memhush pin FACT_ID REVISION_ID --ticket 7:{MUTATION}:{EXPIRES}"
     )));
 }
+
+const QUERY: &str = "synthetic 🐦 query\n";
+
+fn hit() -> Value {
+    json!({"fact_id":FACT,"revision_id":REVISION,"text":TEXT,"source":"local","effective_at":EFFECTIVE,"score":0.75})
+}
+
+#[test]
+fn retrieval_preserves_query_and_returns_scored_facts_or_empty_results() {
+    let socket = SocketFixture::new();
+    for (args, method, k, page) in [
+        (vec!["search"], "memory.search", 5, json!({"facts":[hit()]})),
+        (
+            vec!["recall", "--k", "20"],
+            "memory.recall",
+            20,
+            json!({"facts":[hit()]}),
+        ),
+        (
+            vec!["search", "--k", "1"],
+            "memory.search",
+            1,
+            json!({"facts":[]}),
+        ),
+    ] {
+        let output = socket.run(&args, QUERY, |client| {
+            let request = receive(client, method);
+            assert_eq!(request["params"], json!({"query":QUERY,"k":k}));
+            respond(client, &request, &page);
+        });
+        assert_result(&output, &page);
+    }
+}
+
+#[test]
+fn retrieval_never_prints_malformed_or_excess_results() {
+    let socket = SocketFixture::new();
+    let mut pages = vec![
+        json!({"facts":[hit(), hit()]}),
+        json!({"facts":[[FACT,REVISION,TEXT,"local",EFFECTIVE,0.75]]}),
+        json!({"facts":[hit()],"unexpected":QUERY}),
+    ];
+    for (key, value) in [
+        ("fact_id", json!("bad-id")),
+        ("revision_id", json!("bad-id")),
+        ("effective_at", json!("not UTC")),
+        ("effective_at", json!("2026-12-30T01:02:03.0000049Z")),
+        ("effective_at", json!("2016-12-31T23:59:60Z")),
+        ("effective_at", json!("2016-12-31T23:59:60.000000Z")),
+        ("source", json!("")),
+        ("text", json!("")),
+        ("score", json!("0.75")),
+        ("extra", json!(QUERY)),
+    ] {
+        let mut fact = hit();
+        fact[key] = value;
+        pages.push(json!({"facts":[fact]}));
+    }
+    for page in pages {
+        let output = socket.run(&["search", "--k", "1"], QUERY, |client| {
+            let request = receive(client, "memory.search");
+            respond(client, &request, &page);
+        });
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout.len(), 0);
+        let diagnostics = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostics.contains("Request unconfirmed"));
+        assert!(!diagnostics.contains(QUERY.trim()));
+        assert!(!diagnostics.contains(TEXT.trim()));
+    }
+}
+
+#[test]
+fn retrieval_denial_shows_only_the_code() {
+    let socket = SocketFixture::new();
+    let output = socket.run(&["recall"], QUERY, |client| {
+        let request = receive(client, "memory.recall");
+        assert_eq!(request["params"], json!({"query":QUERY,"k":5}));
+        reject(client, &request, "forbidden");
+    });
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout.len(), 0);
+    assert_eq!(output.stderr, b"Request denied (forbidden).\n");
+}
+
+#[test]
+fn retrieval_rejects_invalid_k_and_positional_queries_before_connecting() {
+    let socket = SocketFixture::new();
+    for args in [
+        vec!["search", QUERY],
+        vec!["recall", "--k"],
+        vec!["search", "--k", "0"],
+        vec!["recall", "--k", "21"],
+        vec!["search", "--k", "-1"],
+        vec!["recall", "--k", QUERY],
+        vec!["search", "--k", "1", QUERY],
+    ] {
+        let output = socket.run(&args, "", |_| panic!("unexpected request"));
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout.len(), 0);
+        assert!(
+            !String::from_utf8(output.stderr)
+                .unwrap()
+                .contains(QUERY.trim())
+        );
+    }
+    for query in ["", &"x".repeat(8193)] {
+        let output = socket.run(&["search"], query, |_| panic!("unexpected request"));
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout.len(), 0);
+    }
+}

@@ -253,3 +253,55 @@ fn print_json(result: &impl Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut output, result)?;
     writeln!(output)
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Results {
+    facts: Vec<FactObject>,
+}
+
+// Reject positional arrays even when their fields match the struct order.
+#[derive(Deserialize, Serialize)]
+#[serde(transparent)]
+struct FactObject(#[serde(deserialize_with = "super::object")] ScoredFact);
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ScoredFact {
+    fact_id: String,
+    revision_id: String,
+    text: String,
+    source: String,
+    effective_at: String,
+    score: serde_json::Number,
+}
+
+fn valid_effective_time(raw: &str) -> bool {
+    let Some((_, fraction)) = raw.split_once('.') else {
+        return false;
+    };
+    let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+    digits == 6
+        && OffsetDateTime::parse(raw, &Rfc3339)
+            .is_ok_and(|time| time.offset().is_utc() && time.nanosecond().is_multiple_of(1_000))
+}
+
+pub(super) fn retrieve(command: &str, k: u8) -> io::Result<()> {
+    let query = read_text()?;
+    let mut session = ProjectSession::open()?;
+    let page: Results = session.request(json!({
+        "method": format!("memory.{command}"), "params": {"query":query,"k":k}
+    }))?;
+    if page.facts.len() > usize::from(k)
+        || page.facts.iter().any(|FactObject(fact)| {
+            fact.fact_id.parse::<Id>().is_err()
+                || fact.revision_id.parse::<Id>().is_err()
+                || !pm_core::valid_text(&fact.text)
+                || fact.source.trim().is_empty()
+                || !valid_effective_time(&fact.effective_at)
+        })
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    print_json(&page)
+}
