@@ -486,7 +486,7 @@ fn local_sessions_are_bound_to_connection_project_and_unlock() {
     };
     assert_eq!(
         status(&mut local, Some(sid))["result"],
-        json!({"fact_count":0,"generation":1,"search_modes":[]})
+        json!({"fact_count":0,"generation":1,"search_modes":["lexical"]})
     );
     for session in [None, Some("guess")] {
         assert_eq!(status(&mut local, session)["error"]["code"], "forbidden");

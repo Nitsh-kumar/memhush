@@ -1045,3 +1045,97 @@ fn scheduled_pin_expires_while_waiting_for_delivery() {
     drop(client);
     worker.join().unwrap();
 }
+
+#[test]
+fn lexical_results_rank_only_current_project_revisions() {
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = fixture.path().canonicalize().unwrap();
+    let keys = Keys::default();
+    let root = tempfile::tempdir().unwrap();
+    let foreign = tempfile::tempdir().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let other = vault.register(foreign.path(), true).unwrap();
+    let mut save = |scope, text: &str| {
+        let ticket = vault.begin_local_save(scope).unwrap();
+        vault.save_local(scope, &ticket, text).unwrap()
+    };
+    let saved = save(&project, "synthetic otter habitat");
+    let obsolete = save(&project, "otter otter otter vanished");
+    save(&other, "otter otter foreign");
+    for (fact_id, text, effective_at) in [
+        (
+            obsolete.fact_id,
+            "synthetic replacement",
+            "2000-01-01T00:00:00.000000Z",
+        ),
+        (
+            saved.fact_id,
+            "otter scheduled",
+            "2099-01-01T00:00:00.000000Z",
+        ),
+    ] {
+        let ticket = vault
+            .begin_write_checked(
+                &project,
+                pm_core::Principal::Local,
+                pm_core::WriteMethod::Correct,
+                || Ok(()),
+            )
+            .unwrap();
+        vault
+            .write_revision_checked(
+                &project,
+                pm_core::Principal::Local,
+                &ticket,
+                pm_store::RevisionWrite::Correct {
+                    fact_id,
+                    text,
+                    effective_at,
+                },
+                || Ok(()),
+            )
+            .unwrap();
+    }
+    vault.lock().unwrap();
+    let mut state = State::new(&dir);
+    state.vault = Some(Vault::unlock(&dir, &keys).unwrap());
+    let server = Arc::new(crate::Server::new(state));
+    let (mut client, worker) = observed_client(&server, |_| {});
+    let sid = open_session(&mut client, root.path());
+    for method in ["memory.search", "memory.recall"] {
+        let mut query = |params| exchange(&mut client, method, params, Some(&sid));
+        let reply = query(json!({"query":"OTTER","k":1}));
+        assert_eq!(reply["ok"], true);
+        let rows = reply["result"]["facts"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["fact_id"], saved.fact_id.to_string());
+        assert_eq!(rows[0]["revision_id"], saved.revision_id.to_string());
+        assert_eq!(rows[0]["source"], "local");
+        assert!(rows[0]["text"].eq("synthetic otter habitat"));
+        assert!(rows[0]["score"].as_f64().unwrap() > 0.0);
+        for term in ["vanished", "scheduled", "foreign", "unrelated", "\"* OR ("] {
+            assert_eq!(
+                query(json!({"query":term}))["result"]["facts"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                0
+            );
+        }
+        for params in [
+            json!({"query":"otter","k":0}),
+            json!({"query":"otter","k":21}),
+            json!({"query":"otter","project":"foreign"}),
+            json!({"query":""}),
+        ] {
+            assert_eq!(query(params)["error"]["code"], "invalid");
+        }
+    }
+    drop(client);
+    worker.join().unwrap();
+}

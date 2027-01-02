@@ -1311,3 +1311,65 @@ fn pin_approval_survives_denied_correction_but_never_follows_scheduled_text() {
     );
     assert!(vault.pins_at(&project, boundary, 1).unwrap().is_empty());
 }
+
+#[test]
+fn lexical_statistics_exclude_foreign_and_replaced_revisions_after_restart() {
+    use pm_core::{Principal::Local, WriteMethod};
+    use pm_store::RevisionWrite;
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let foreign = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let other = vault.register(foreign.path(), true).unwrap();
+    let save = |vault: &mut Vault, scope, text: &str| {
+        let ticket = vault.begin_local_save(scope).unwrap();
+        vault.save_local(scope, &ticket, text).unwrap()
+    };
+    let first = save(&mut vault, &project, "synthetic café habitat");
+    let second = save(&mut vault, &project, "synthetic alternative");
+    let baseline = vault.search(&project, "cafe", 20).unwrap();
+    assert_eq!(baseline.len(), 1);
+    assert_eq!(baseline[0].revision_id, first.revision_id);
+    assert_eq!(vault.search(&other, "cafe", 20).unwrap().len(), 0);
+    for _ in 0..5 {
+        save(&mut vault, &other, "café café café");
+    }
+    assert_eq!(vault.search(&other, "cafe", 20).unwrap().len(), 5);
+    let correct = |vault: &mut Vault, text: &str| {
+        let ticket = vault
+            .begin_write_checked(&project, Local, WriteMethod::Correct, || Ok(()))
+            .unwrap();
+        vault
+            .write_revision_checked(
+                &project,
+                Local,
+                &ticket,
+                RevisionWrite::Correct {
+                    fact_id: second.fact_id,
+                    text,
+                    effective_at: "2001-01-01T00:00:00.000000Z",
+                },
+                || Ok(()),
+            )
+            .unwrap()
+    };
+    let changed = correct(&mut vault, "café café café");
+    assert_eq!(
+        vault.search(&project, "cafe", 1).unwrap()[0].revision_id,
+        changed.revision_id
+    );
+    correct(&mut vault, "synthetic alternative");
+    vault.lock().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let refreshed = vault.search(&project, "cafe", 20).unwrap();
+    assert_eq!(refreshed.len(), 1);
+    assert_eq!(refreshed[0].score.to_bits(), baseline[0].score.to_bits());
+    let mut stale = project.clone();
+    stale.generation += 1;
+    assert!(matches!(
+        vault.search(&stale, "cafe", 20),
+        Err(StoreError::NotFound)
+    ));
+}

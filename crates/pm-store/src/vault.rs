@@ -1,3 +1,5 @@
+mod search;
+pub use search::SearchHit;
 mod grants;
 mod pins;
 mod tickets;

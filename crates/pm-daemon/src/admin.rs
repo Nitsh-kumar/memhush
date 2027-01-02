@@ -1,6 +1,7 @@
 mod history;
 mod mutations;
 mod pins;
+mod search;
 use pm_core::{Id, Principal, Project, WriteMethod};
 use pm_store::{DatabaseKey, KeyProvider, StoreError, Vault};
 use serde_json::{Value, json};
@@ -98,7 +99,12 @@ impl State {
             || write_method.is_some()
             || matches!(
                 method,
-                "memory.status" | "memory.history" | "memory.pins" | "mutation.begin"
+                "memory.status"
+                    | "memory.history"
+                    | "memory.pins"
+                    | "memory.search"
+                    | "memory.recall"
+                    | "mutation.begin"
             )
         {
             let vault = self.vault.as_mut().ok_or(StoreError::Locked)?;
@@ -141,6 +147,9 @@ impl State {
                     write_method.ok_or(StoreError::Invalid)?,
                     authorize_commit,
                 ),
+                "memory.search" | "memory.recall" => {
+                    search::results(vault, project, principal, request)
+                }
                 "memory.pin" => pins::write(vault, project, principal, request, authorize_commit),
                 "memory.pins" if principal == Principal::Local && params == &json!({}) => {
                     pins::list(vault, project, request)
@@ -152,7 +161,7 @@ impl State {
                     Ok(json!({
                         "fact_count":vault.fact_count(project)?,
                         "generation":project.generation,
-                        "search_modes":[]
+                        "search_modes":["lexical"]
                     }))
                 }
                 "memory.history" | "memory.status" | "memory.pins"

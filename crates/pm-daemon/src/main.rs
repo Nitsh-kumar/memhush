@@ -130,7 +130,11 @@ fn handle(
         crash::before_delivery(&reply);
         // The active slot excludes concurrent writes, but scheduled changes
         // can become effective while a successful read awaits delivery.
-        let reply = if request.method == "memory.pins" && reply["ok"] == true {
+        let reply = if matches!(
+            request.method.as_str(),
+            "memory.pins" | "memory.search" | "memory.recall"
+        ) && reply["ok"] == true
+        {
             let Ok(mut state) = server.state.lock() else {
                 return Ok(());
             };

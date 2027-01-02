@@ -2,7 +2,7 @@
 mod vault;
 pub use pm_core::validate_directory;
 pub use vault::{
-    HistoryEntry, PinChange, PinnedFact, RevisionReceipt, RevisionWrite, Ticket, Vault,
+    HistoryEntry, PinChange, PinnedFact, RevisionReceipt, RevisionWrite, SearchHit, Ticket, Vault,
 };
 mod keys;
 #[cfg(target_os = "macos")]
