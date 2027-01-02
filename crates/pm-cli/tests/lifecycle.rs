@@ -259,3 +259,150 @@ fn history_does_not_output_a_page_for_an_inaccessible_fact() {
     assert_eq!(output.stdout.len(), 0);
     assert_eq!(output.stderr, b"Request denied (not_found).\n");
 }
+
+fn pin_params(enabled: bool) -> Value {
+    json!({"fact_id": FACT, "revision_id": REVISION, "enabled":enabled})
+}
+
+fn begin_pin(client: &mut BufReader<UnixStream>) {
+    let begin = receive(client, "mutation.begin");
+    assert_eq!(begin["params"], json!({"method":"memory.pin"}));
+    respond(
+        client,
+        &begin,
+        &json!({"mutation_id":MUTATION,"generation":7,"expires_at":EXPIRES}),
+    );
+}
+
+fn receive_pin(client: &mut BufReader<UnixStream>, enabled: bool) -> Value {
+    let request = receive(client, "memory.pin");
+    assert_eq!(request["params"], pin_params(enabled));
+    assert_eq!(request["generation"], 7);
+    assert_eq!(request["mutation_id"], MUTATION);
+    assert_eq!(request["expires_at"], EXPIRES);
+    request
+}
+
+#[test]
+fn pin_and_unpin_change_only_the_explicit_revision_without_text() {
+    let socket = SocketFixture::new();
+    for (command, enabled) in [("pin", true), ("unpin", false)] {
+        let output = socket.run(&[command, FACT, REVISION], "", |client| {
+            begin_pin(client);
+            let request = receive_pin(client, enabled);
+            respond(client, &request, &pin_params(enabled));
+        });
+        assert_result(&output, &pin_params(enabled));
+    }
+}
+
+#[test]
+fn unpin_recovers_the_original_ticket_without_disclosing_inputs() {
+    let socket = SocketFixture::new();
+    let lost = socket.run(&["unpin", FACT, REVISION], TEXT, |client| {
+        begin_pin(client);
+        receive_pin(client, false);
+    });
+    assert_eq!(lost.status.code(), Some(1));
+    assert_eq!(lost.stdout.len(), 0);
+    let diagnostics = String::from_utf8(lost.stderr).unwrap();
+    let ticket = format!("7:{MUTATION}:{EXPIRES}");
+    assert!(diagnostics.contains(&format!(
+        "memhush unpin FACT_ID REVISION_ID --ticket {ticket}"
+    )));
+    for secret in [TEXT.trim(), FACT, REVISION] {
+        assert!(!diagnostics.contains(secret));
+    }
+    let replay = socket.run(
+        &["unpin", FACT, REVISION, "--ticket", &ticket],
+        "",
+        |client| {
+            let request = receive_pin(client, false);
+            respond(client, &request, &pin_params(false));
+        },
+    );
+    assert_result(&replay, &pin_params(false));
+}
+
+#[test]
+fn pin_rejects_mismatched_receipts_and_never_prints_extra_fields() {
+    let socket = SocketFixture::new();
+    for (field, replacement) in [
+        ("fact_id", json!(MUTATION)),
+        ("revision_id", json!(MUTATION)),
+        ("enabled", json!(false)),
+        ("text", json!(TEXT)),
+    ] {
+        let output = socket.run(&["pin", FACT, REVISION], "", |client| {
+            begin_pin(client);
+            let request = receive_pin(client, true);
+            let mut receipt = pin_params(true);
+            receipt[field] = replacement;
+            respond(client, &request, &receipt);
+        });
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout.len(), 0);
+        let diagnostics = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostics.contains("Request unconfirmed"));
+        assert!(diagnostics.contains("memhush pin FACT_ID REVISION_ID --ticket"));
+        assert!(!diagnostics.contains(TEXT.trim()));
+    }
+}
+
+#[test]
+fn pin_denial_has_no_receipt_or_retry_hint() {
+    let socket = SocketFixture::new();
+    let output = socket.run(&["pin", FACT, REVISION], "", |client| {
+        begin_pin(client);
+        let request = receive_pin(client, true);
+        reject(client, &request, "not_found");
+    });
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout.len(), 0);
+    assert_eq!(output.stderr, b"Request denied (not_found).\n");
+}
+
+#[test]
+fn pin_requires_two_explicit_ids_and_only_a_ticket_option() {
+    let socket = SocketFixture::new();
+    for args in [
+        vec!["pin"],
+        vec!["unpin", FACT],
+        vec!["pin", TEXT, REVISION],
+        vec!["unpin", FACT, TEXT],
+        vec!["pin", FACT, REVISION, TEXT],
+        vec!["unpin", FACT, REVISION, "--ticket"],
+        vec!["pin", FACT, REVISION, "--ticket", MUTATION, TEXT],
+    ] {
+        let output = socket.run(&args, "", |_| panic!("unexpected request"));
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout.len(), 0);
+        assert!(
+            !String::from_utf8(output.stderr)
+                .unwrap()
+                .contains(TEXT.trim())
+        );
+    }
+}
+
+#[test]
+fn pin_never_confirms_a_receipt_with_duplicate_fields() {
+    let socket = SocketFixture::new();
+    let output = socket.run(&["pin", FACT, REVISION], "", |client| {
+        begin_pin(client);
+        let request = receive_pin(client, true);
+        // Write raw JSON so both conflicting keys reach the CLI.
+        writeln!(
+            client.get_mut(),
+            r#"{{"v":1,"id":{},"ok":true,"result":{{"fact_id":"{FACT}","revision_id":"{REVISION}","enabled":false,"enabled":true}}}}"#,
+            request["id"]
+        ).unwrap();
+    });
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout.len(), 0);
+    let diagnostics = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostics.contains("Request unconfirmed"));
+    assert!(diagnostics.contains(&format!(
+        "memhush pin FACT_ID REVISION_ID --ticket 7:{MUTATION}:{EXPIRES}"
+    )));
+}

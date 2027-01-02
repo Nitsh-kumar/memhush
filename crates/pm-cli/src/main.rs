@@ -173,7 +173,7 @@ fn main() {
             }
         }
         (Some("correct"), Some(id)) => {
-            let id = fact_id(&id);
+            let id = parse_id(&id);
             let effective_at = flag_value(&mut args, "--effective-at").unwrap_or_else(|| usage());
             let ticket = flag_value(&mut args, "--ticket");
             if args.next().is_some() {
@@ -181,8 +181,17 @@ fn main() {
             }
             facts::correct(id, &effective_at, ticket.as_deref())
         }
+        (Some(command @ ("pin" | "unpin")), Some(id)) => {
+            let fact = parse_id(&id);
+            let revision = parse_id(&args.next().unwrap_or_else(|| usage()));
+            let ticket = flag_value(&mut args, "--ticket");
+            if args.next().is_some() {
+                usage();
+            }
+            facts::pin(fact, revision, command == "pin", ticket.as_deref())
+        }
         (Some("history"), Some(id)) => {
-            let id = fact_id(&id);
+            let id = parse_id(&id);
             let after_sequence = flag_value(&mut args, "--after-sequence")
                 .map(|value| value.parse().unwrap_or_else(|_| usage()));
             if args.next().is_some() {
@@ -207,7 +216,7 @@ fn main() {
     }
 }
 
-fn fact_id(value: &OsStr) -> pm_core::Id {
+fn parse_id(value: &OsStr) -> pm_core::Id {
     value
         .to_str()
         .and_then(|id| id.parse().ok())
@@ -227,7 +236,7 @@ fn flag_value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Option<S
 
 fn usage() -> ! {
     eprintln!(
-        "usage: memhush <status|doctor|init|unlock|lock|register ROOT|save [--ticket TICKET]|\n       correct FACT_ID --effective-at UTC [--ticket TICKET]|history FACT_ID [--after-sequence N]>"
+        "usage: memhush <status|doctor|init|unlock|lock|register ROOT|save [--ticket TICKET]|\n       correct FACT_ID --effective-at UTC [--ticket TICKET]|history FACT_ID [--after-sequence N]|\n       pin FACT_ID REVISION_ID [--ticket TICKET]|unpin FACT_ID REVISION_ID [--ticket TICKET]>"
     );
     std::process::exit(2);
 }

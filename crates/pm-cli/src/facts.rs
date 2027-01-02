@@ -85,9 +85,15 @@ struct Corrected {
 }
 
 pub(super) fn save(original: Option<&str>) -> io::Result<()> {
-    write::<Saved>(WriteMethod::Save, json!({}), original, "save", |receipt| {
-        receipt.fact_id.parse::<Id>().is_ok() && receipt.revision_id.parse::<Id>().is_ok()
-    })
+    write::<Saved>(
+        WriteMethod::Save,
+        &json!({"text":read_text()?}),
+        original,
+        "save",
+        |receipt| {
+            receipt.fact_id.parse::<Id>().is_ok() && receipt.revision_id.parse::<Id>().is_ok()
+        },
+    )
 }
 
 pub(super) fn correct(fact_id: Id, effective_at: &str, original: Option<&str>) -> io::Result<()> {
@@ -96,7 +102,7 @@ pub(super) fn correct(fact_id: Id, effective_at: &str, original: Option<&str>) -
     }
     write::<Corrected>(
         WriteMethod::Correct,
-        json!({"fact_id":fact_id.to_string(),"effective_at":effective_at}),
+        &json!({"fact_id":fact_id.to_string(),"effective_at":effective_at,"text":read_text()?}),
         original,
         "correct FACT_ID --effective-at UTC",
         |receipt| {
@@ -153,13 +159,40 @@ fn is_utc_timestamp(value: &str) -> bool {
     OffsetDateTime::parse(value, &Rfc3339).is_ok_and(|instant| instant.offset().is_utc())
 }
 
-fn write<T: serde::de::DeserializeOwned + Serialize>(
-    method: WriteMethod,
-    mut params: Value,
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct PinReceipt {
+    fact_id: String,
+    revision_id: String,
+    enabled: bool,
+}
+
+pub(super) fn pin(
+    fact_id: Id,
+    revision_id: Id,
+    enabled: bool,
     original: Option<&str>,
-    retry_command: &str,
-    valid_receipt: impl FnOnce(&T) -> bool,
 ) -> io::Result<()> {
+    let expected = PinReceipt {
+        fact_id: fact_id.to_string(),
+        revision_id: revision_id.to_string(),
+        enabled,
+    };
+    let retry = if enabled {
+        "pin FACT_ID REVISION_ID"
+    } else {
+        "unpin FACT_ID REVISION_ID"
+    };
+    write::<PinReceipt>(
+        WriteMethod::Pin,
+        &json!(expected),
+        original,
+        retry,
+        |receipt| receipt == &expected,
+    )
+}
+
+fn read_text() -> io::Result<String> {
     let mut bytes = Vec::new();
     io::stdin()
         .lock()
@@ -169,8 +202,22 @@ fn write<T: serde::de::DeserializeOwned + Serialize>(
     if !pm_core::valid_text(&text) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    params["text"] = json!(text);
+    Ok(text)
+}
+
+fn write<T: serde::de::DeserializeOwned + Serialize>(
+    method: WriteMethod,
+    params: &Value,
+    original: Option<&str>,
+    retry_command: &str,
+    valid_receipt: impl FnOnce(&T) -> bool,
+) -> io::Result<()> {
     let mut session = ProjectSession::open()?;
+    let retry_input = if method == WriteMethod::Pin {
+        "IDs"
+    } else {
+        "text"
+    };
     let method = method.as_str();
     let ticket: Ticket = match original {
         Some(ticket) => Ticket::parse(ticket)?,
@@ -194,7 +241,7 @@ fn write<T: serde::de::DeserializeOwned + Serialize>(
         && denial(error).is_none_or(|error| matches!(error.code.as_str(), "locked" | "daemon_busy"))
     {
         eprintln!(
-            "To retry with the same text, use memhush {retry_command} --ticket {}:{}:{}",
+            "To retry with the same {retry_input}, use memhush {retry_command} --ticket {}:{}:{}",
             ticket.generation, ticket.mutation_id, ticket.expires_at
         );
     }
