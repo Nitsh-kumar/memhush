@@ -1,5 +1,5 @@
 use super::{Project, StoreError, Vault};
-use pm_core::{Host, Permission};
+use pm_core::{Host, Permission, WriteMethod};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub(super) const GRANTS: &str = "CREATE TABLE grants (
@@ -101,8 +101,13 @@ impl Vault {
         };
         tx.execute(statement, params![project.id.as_bytes(), host, operation])
             .map_err(|_| StoreError::Locked)?;
-        if !enabled && permission == Permission::Save {
-            super::tickets::invalidate_adapter_saves(&tx, project.id, host)?;
+        let revoked = match (enabled, permission) {
+            (false, Permission::Save) => Some(WriteMethod::Save),
+            (false, Permission::Forget) => Some(WriteMethod::Forget),
+            _ => None,
+        };
+        if let Some(method) = revoked {
+            super::tickets::invalidate_adapter_writes(&tx, project.id, host, method)?;
         }
         tx.commit().map_err(|_| StoreError::Locked)
     }

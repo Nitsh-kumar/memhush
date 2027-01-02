@@ -1603,3 +1603,75 @@ fn hyacinth_matches(db: &rusqlite::Connection, project: pm_core::Id) -> u32 {
     )
     .unwrap()
 }
+
+#[test]
+fn adapter_forget_needs_its_own_grant_and_regrant_never_revives_old_tickets() {
+    use pm_core::{Host, Id, Permission, Principal, WriteMethod};
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let save = vault.begin_local_save(&project).unwrap();
+    let fact = vault
+        .save_local(&project, &save, "synthetic remove me")
+        .unwrap()
+        .fact_id;
+    let host = Host::ClaudeCode;
+    let adapter = Principal::Adapter {
+        host,
+        adapter_id: Id::new(),
+    };
+    let begin = |vault: &mut Vault| {
+        vault.begin_write_checked(&project, adapter, WriteMethod::Forget, || Ok(()))
+    };
+    let grant = |vault: &mut Vault, enabled| {
+        vault
+            .set_grant(&project, host, Permission::Forget, enabled, true)
+            .unwrap();
+    };
+    for permission in [Permission::Recall, Permission::Save] {
+        vault
+            .set_grant(&project, host, permission, true, true)
+            .unwrap();
+    }
+    assert!(matches!(begin(&mut vault), Err(StoreError::Forbidden)));
+    grant(&mut vault, true);
+    let pending = begin(&mut vault).unwrap();
+    let unrelated = vault
+        .begin_save_checked(&project, adapter, || Ok(()))
+        .unwrap();
+    grant(&mut vault, false);
+    let erase = |vault: &mut Vault, ticket: &pm_store::Ticket| {
+        vault.forget_checked(&project, adapter, ticket, fact, || Ok(()))
+    };
+    assert!(matches!(
+        erase(&mut vault, &pending),
+        Err(StoreError::Forbidden)
+    ));
+    grant(&mut vault, true);
+    assert!(matches!(
+        erase(&mut vault, &pending),
+        Err(StoreError::ExpiredMutation)
+    ));
+    assert_eq!(vault.fact_count(&project).unwrap(), 1);
+    let current = begin(&mut vault).unwrap();
+    vault
+        .set_grant(&project, host, Permission::Recall, false, true)
+        .unwrap();
+    erase(&mut vault, &current).unwrap();
+    assert_eq!(vault.fact_count(&project).unwrap(), 0);
+    grant(&mut vault, false);
+    grant(&mut vault, true);
+    vault.lock().unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    assert!(matches!(
+        erase(&mut vault, &current),
+        Err(StoreError::ExpiredMutation)
+    ));
+    vault
+        .save_checked(&project, adapter, &unrelated, "synthetic preserved", || {
+            Ok(())
+        })
+        .unwrap();
+}

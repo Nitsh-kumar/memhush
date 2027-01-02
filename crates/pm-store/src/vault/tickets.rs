@@ -60,9 +60,12 @@ fn write_principal(
     match principal {
         Principal::Local => Ok("local".to_owned()),
         Principal::Adapter { host, adapter_id } => {
-            if method != WriteMethod::Save
-                || !super::grants::allows(db, project, host, Permission::Save)?
-            {
+            let permission = match method {
+                WriteMethod::Save => Permission::Save,
+                WriteMethod::Forget => Permission::Forget,
+                _ => return Err(StoreError::Forbidden),
+            };
+            if !super::grants::allows(db, project, host, permission)? {
                 return Err(StoreError::Forbidden);
             }
             let host = super::grants::host_key(host)?;
@@ -71,17 +74,18 @@ fn write_principal(
     }
 }
 
-pub(super) fn invalidate_adapter_saves(
+pub(super) fn invalidate_adapter_writes(
     db: &Connection,
     project: Id,
     host: &str,
+    method: WriteMethod,
 ) -> Result<(), StoreError> {
     let prefix = format!("{host}:");
     db.execute(
         "UPDATE tickets SET state='invalidated',fingerprint=NULL,fact_id=NULL,revision_id=NULL
          WHERE project_id=?1 AND substr(principal,1,length(?2))=?2
-           AND method='memory.save' AND state IN ('pending','committed')",
-        params![project.as_bytes(), prefix],
+           AND method=?3 AND state IN ('pending','committed')",
+        params![project.as_bytes(), prefix, method.as_str()],
     )
     .map_err(|_| StoreError::Locked)?;
     Ok(())
