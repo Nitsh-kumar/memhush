@@ -9,7 +9,7 @@ Read first: `docs/requirements.md` (register), `docs/architecture.md`
 
 ## Status
 
-Development build for synthetic data only. The daemon starts locked and supports encrypted initialization, explicit unlock, project registration and lock. The CLI can save, search, recall, correct, inspect and pin explicit facts inside registered projects. Forget, purge and host integration are in development. See the [local readiness report](docs/evidence/v1-readiness.md).
+Development build for synthetic data only. The daemon starts locked and supports encrypted initialization, explicit unlock, project registration and lock. The CLI can save, search, recall, correct, inspect, pin and forget explicit facts inside registered projects. Project purge is local only. Host integration is in development. See the [local readiness report](docs/evidence/v1-readiness.md).
 
 ## Local development commands
 
@@ -23,6 +23,9 @@ Use only a synthetic test setup. The daemon needs a physical absolute `MEMHUSH_S
 - Run `memhush search` or `memhush recall` with a query on standard input. Both currently use lexical matching. Use `--k N` to request 1 to 20 results. The default is 5.
 - Run `memhush pin FACT_ID REVISION_ID` to approve an exact current revision, or `memhush unpin FACT_ID REVISION_ID` to remove that approval. A correction clears approval even when it restores earlier text.
 - Run `memhush history FACT_ID` to read a page of revisions. When `next_sequence` is non-null, pass that value to `--after-sequence` for the next page.
+- Run `memhush forget FACT_ID` to remove that fact, its history, approval and search entries. If the reply is lost, reuse the original ticket and fact ID.
+- Run `memhush generation` to inspect the project ID and generation before deletion. **`memhush purge --confirm` removes all facts, approvals, grants and tickets in the current registered project.** It preserves the registration and advances its generation. These commands do not guarantee physical erasure from storage media.
+- After an unconfirmed purge, run `memhush generation` in the original project. Only the same project ID and a higher generation confirm that the old generation was removed. Newer data may exist. Never repeat purge to resolve uncertainty.
 - `memhush lock` closes the store. Every restart starts locked.
 
 If a save reply is lost, use the printed `memhush save --ticket TICKET` command from the same project with the exact original input. Keep the original ticket for that save. If the ticket has expired, check the project before deciding whether to start a new save. See the [test harness and interrupted initialization guidance](docs/harness.md).

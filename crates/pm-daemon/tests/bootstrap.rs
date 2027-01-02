@@ -799,3 +799,87 @@ fn reject_altered_submissions(
         assert_eq!(submit(client, sid, ticket, bad)["error"]["code"], "invalid");
     }
 }
+
+#[test]
+fn cli_purge_after_restart_requires_confirmation_and_preserves_other_project() {
+    let cli = build_cli();
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let run = |root: &Path, args: &[&str], input: &str| {
+        let mut child = Command::new(&cli)
+            .args(args)
+            .current_dir(root)
+            .env("MEMHUSH_SOCKET", dir.join("test.sock"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        check_private(&result.stderr);
+        result
+    };
+    let ok = |root: &Path, args: &[&str], input: &str| -> Value {
+        let output = run(root, args, input);
+        assert!(output.status.success());
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let (daemon, mut admin) = launch(&dir);
+    assert_eq!(
+        call(&mut admin, "admin.init", json!({"accept_key_loss":true}))["ok"],
+        true
+    );
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    for root in [&project, &other] {
+        assert_eq!(
+            call(
+                &mut admin,
+                "admin.register",
+                json!({"root":root.path(),"confirmed":true})
+            )["ok"],
+            true
+        );
+        let saved = ok(root.path(), &["save"], "synthetic-project-purge");
+        assert!(saved["fact_id"].is_string());
+        assert_eq!(
+            ok(root.path(), &["recall"], "purge")["facts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    let before = ok(project.path(), &["generation"], "");
+    assert_eq!(before["generation"], 1);
+    assert!(before["project_id"].is_string());
+    drop(admin);
+    drop(daemon);
+    let (_daemon, mut admin) = launch(&dir);
+    assert!(
+        !run(project.path(), &["purge", "--confirm"], "")
+            .status
+            .success()
+    );
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    assert!(!run(project.path(), &["purge"], "").status.success());
+    assert_eq!(ok(project.path(), &["generation"], ""), before);
+    assert_eq!(
+        ok(project.path(), &["purge", "--confirm"], ""),
+        json!({"purged":true,"generation":2})
+    );
+    let after = ok(project.path(), &["generation"], "");
+    assert_eq!(after["project_id"], before["project_id"]);
+    assert_eq!(after["generation"], 2);
+    for (root, count) in [(&project, 0), (&other, 1)] {
+        let matches = ok(root.path(), &["search"], "purge");
+        assert_eq!(matches["facts"].as_array().unwrap().len(), count);
+    }
+}
