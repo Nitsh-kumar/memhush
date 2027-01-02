@@ -190,9 +190,9 @@ fn cli_save_accepts_only_explicit_text_in_a_registered_project() {
         )["ok"],
         true
     );
-    let run = |root: &Path, text: &[u8]| {
+    let invoke = |root: &Path, args: &[&str], text: &[u8]| {
         let mut child = Command::new(&cli)
-            .arg("save")
+            .args(args)
             .current_dir(root)
             .env("MEMHUSH_SOCKET", dir.join("test.sock"))
             .stdin(Stdio::piped())
@@ -203,6 +203,7 @@ fn cli_save_accepts_only_explicit_text_in_a_registered_project() {
         child.stdin.take().unwrap().write_all(text).unwrap();
         child.wait_with_output().unwrap()
     };
+    let run = |root: &Path, text: &[u8]| invoke(root, &["save"], text);
     let text = "synthetic-project-explicit save 🐦\n";
     let result = run(project.path(), text.as_bytes());
     assert_eq!(result.status.code(), Some(0));
@@ -246,6 +247,53 @@ fn cli_save_accepts_only_explicit_text_in_a_registered_project() {
     assert_eq!(rows[0]["revision_id"], receipt["revision_id"]);
     assert!(rows[0]["text"].eq(text));
     assert_eq!(rows[0]["source"], "local");
+    assert_eq!(
+        call(
+            &mut admin,
+            "admin.register",
+            json!({"root":unknown.path(),"confirmed":true})
+        )["ok"],
+        true
+    );
+    check_cli_edits(invoke, project.path(), unknown.path(), &receipt, &rows[0]);
+}
+
+fn check_cli_edits(
+    invoke: impl Fn(&Path, &[&str], &[u8]) -> std::process::Output,
+    project: &Path,
+    foreign: &Path,
+    receipt: &Value,
+    original: &Value,
+) {
+    let fact = receipt["fact_id"].as_str().unwrap();
+    let effective = "2020-01-01T00:00:00.000001Z";
+    let correct = ["correct", fact, "--effective-at", effective];
+    let edit = "synthetic-project-explicit correction";
+    let success = |args: &[&str], input: &str| -> Value {
+        let output = invoke(project, args, input.as_bytes());
+        check_private(&output.stderr);
+        assert!(output.status.success());
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let updated = success(&correct, edit);
+    assert_eq!(updated["fact_id"], fact);
+    assert_eq!(updated["pinned"], false);
+    for args in [&correct[..], &["history", fact]] {
+        let denied = invoke(foreign, args, edit.as_bytes());
+        assert_eq!(denied.status.code(), Some(1));
+        assert_eq!(denied.stdout.len(), 0);
+        check_private(&denied.stderr);
+    }
+    let cursor = original["sequence"].to_string();
+    let tail = success(&["history", fact, "--after-sequence", &cursor], "");
+    let edits = tail["revisions"].as_array().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0]["revision_id"], updated["revision_id"]);
+    assert_eq!(edits[0]["prior_revision_id"], receipt["revision_id"]);
+    assert_eq!(edits[0]["effective_at"], effective);
+    assert_eq!(edits[0]["recorded_at"], updated["recorded_at"]);
+    assert!(edits[0]["text"].eq(edit));
+    assert!(tail["next_sequence"].is_null());
 }
 
 #[test]
