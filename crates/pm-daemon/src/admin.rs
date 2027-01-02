@@ -1,5 +1,6 @@
 mod history;
-use pm_core::{Id, Principal, Project};
+mod mutations;
+use pm_core::{Id, Principal, Project, WriteMethod};
 use pm_store::{DatabaseKey, KeyProvider, StoreError, Vault};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -80,7 +81,8 @@ impl State {
     ) -> Result<Value, StoreError> {
         let method = request.method.as_str();
         let params = &request.params;
-        if method != "memory.save"
+        let write_method = WriteMethod::from_wire(method);
+        if write_method.is_none()
             && (request.mutation_id.is_some()
                 || request.generation.is_some()
                 || request.expires_at.is_some())
@@ -118,30 +120,25 @@ impl State {
                 permit.authorize_commit()
             };
             return match method {
-                "mutation.begin" if params == &json!({"method":"memory.save"}) => {
-                    let ticket = vault.begin_save_checked(project, principal, authorize_commit)?;
+                "mutation.begin" if params.as_object().is_some_and(|p| p.len() == 1) => {
+                    let method = params["method"]
+                        .as_str()
+                        .and_then(WriteMethod::from_wire)
+                        .ok_or(StoreError::Invalid)?;
+                    let ticket =
+                        vault.begin_write_checked(project, principal, method, authorize_commit)?;
                     Ok(
                         json!({"mutation_id":ticket.id.to_string(),"generation":ticket.generation,"expires_at":ticket.expires_at}),
                     )
                 }
-                "memory.save" if params.as_object().is_some_and(|p| p.len() == 1) => {
-                    let ticket = pm_store::Ticket {
-                        id: request
-                            .mutation_id
-                            .as_deref()
-                            .ok_or(StoreError::Invalid)?
-                            .parse()
-                            .map_err(|()| StoreError::Invalid)?,
-                        generation: request.generation.ok_or(StoreError::Invalid)?,
-                        expires_at: request.expires_at.clone().ok_or(StoreError::Invalid)?,
-                    };
-                    let text = params["text"].as_str().ok_or(StoreError::Invalid)?;
-                    let receipt =
-                        vault.save_checked(project, principal, &ticket, text, authorize_commit)?;
-                    Ok(
-                        json!({"fact_id":receipt.fact_id.to_string(),"revision_id":receipt.revision_id.to_string()}),
-                    )
-                }
+                "memory.save" | "memory.correct" => mutations::write_revision(
+                    vault,
+                    project,
+                    principal,
+                    request,
+                    write_method.ok_or(StoreError::Invalid)?,
+                    authorize_commit,
+                ),
                 "memory.history" if principal == Principal::Local => {
                     history::page(vault, project, request)
                 }

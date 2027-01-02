@@ -174,8 +174,8 @@ impl Request {
     fn acknowledges_effect(&self) -> bool {
         matches!(
             self.method.as_str(),
-            "admin.init" | "admin.unlock" | "admin.register" | "mutation.begin" | "memory.save"
-        )
+            "admin.init" | "admin.unlock" | "admin.register" | "mutation.begin"
+        ) || pm_core::WriteMethod::from_wire(&self.method).is_some()
     }
 
     fn is_local_lock(&self, bound: Option<pm_core::Id>) -> bool {

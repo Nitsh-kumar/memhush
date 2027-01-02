@@ -84,6 +84,31 @@ pub enum Principal {
     Adapter { host: Host, adapter_id: Id },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMethod {
+    Save,
+    Correct,
+}
+
+impl WriteMethod {
+    #[must_use]
+    pub fn from_wire(method: &str) -> Option<Self> {
+        match method {
+            "memory.save" => Some(Self::Save),
+            "memory.correct" => Some(Self::Correct),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Save => "memory.save",
+            Self::Correct => "memory.correct",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Permission {
     Save,

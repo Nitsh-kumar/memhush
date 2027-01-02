@@ -1,7 +1,10 @@
 use super::{Id, Project, StoreError, Vault};
-use pm_core::{Permission, Principal};
-use rusqlite::{Connection, params};
-use time::{Duration, OffsetDateTime, macros::format_description};
+use pm_core::{Permission, Principal, WriteMethod};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
+use time::{
+    Duration, OffsetDateTime, format_description::well_known::Rfc3339, macros::format_description,
+};
 
 pub(super) const TICKETS: &str = "CREATE TABLE tickets (
     id BLOB PRIMARY KEY NOT NULL CHECK(length(id)=16),
@@ -31,15 +34,18 @@ fn utc(at: OffsetDateTime) -> Result<String, StoreError> {
     .map_err(|_| StoreError::Locked)
 }
 
-fn save_principal(
+fn write_principal(
     db: &Connection,
     project: &Project,
     principal: Principal,
+    method: WriteMethod,
 ) -> Result<String, StoreError> {
     match principal {
         Principal::Local => Ok("local".to_owned()),
         Principal::Adapter { host, adapter_id } => {
-            if !super::grants::allows(db, project, host, Permission::Save)? {
+            if method != WriteMethod::Save
+                || !super::grants::allows(db, project, host, Permission::Save)?
+            {
                 return Err(StoreError::Forbidden);
             }
             let host = super::grants::host_key(host)?;
@@ -81,8 +87,21 @@ impl Vault {
         principal: Principal,
         authorize_commit: impl FnOnce() -> Result<G, StoreError>,
     ) -> Result<Ticket, StoreError> {
+        self.begin_write_checked(project, principal, WriteMethod::Save, authorize_commit)
+    }
+
+    /// Issue a scoped ticket for one project write.
+    /// # Errors
+    /// Rejects denied authority, stale scopes, exhausted capacity and failed commits.
+    pub fn begin_write_checked<G>(
+        &mut self,
+        project: &Project,
+        principal: Principal,
+        method: WriteMethod,
+        authorize_commit: impl FnOnce() -> Result<G, StoreError>,
+    ) -> Result<Ticket, StoreError> {
         let tx = self.db.transaction().map_err(|_| StoreError::Locked)?;
-        let principal = save_principal(&tx, project, principal)?;
+        let principal = write_principal(&tx, project, principal, method)?;
         let now = OffsetDateTime::now_utc();
         let generation = i64::try_from(project.generation).map_err(|_| StoreError::Invalid)?;
         let id = Id::new();
@@ -102,7 +121,7 @@ impl Vault {
         let inserted = tx
             .execute(
                 "INSERT INTO tickets(id,project_id,generation,principal,method,deadline,state)
-            SELECT ?1,id,generation,?6,'memory.save',?2,'pending' FROM projects
+            SELECT ?1,id,generation,?6,?7,?2,'pending' FROM projects
             WHERE id=?3 AND generation=?4 AND root COLLATE BINARY=?5",
                 params![
                     id.as_bytes(),
@@ -110,7 +129,8 @@ impl Vault {
                     project.id.as_bytes(),
                     generation,
                     project.canonical_root,
-                    principal
+                    principal,
+                    method.as_str()
                 ],
             )
             .map_err(|_| StoreError::Locked)?;
@@ -127,9 +147,171 @@ impl Vault {
     }
 }
 
-pub struct SaveReceipt {
+#[derive(Clone, Copy)]
+pub enum RevisionWrite<'a> {
+    Save(&'a str),
+    Correct {
+        fact_id: Id,
+        text: &'a str,
+        effective_at: &'a str,
+    },
+}
+
+impl<'a> RevisionWrite<'a> {
+    fn method(&self) -> WriteMethod {
+        match self {
+            Self::Save(_) => WriteMethod::Save,
+            Self::Correct { .. } => WriteMethod::Correct,
+        }
+    }
+
+    fn text(&self) -> &'a str {
+        match self {
+            Self::Save(text) | Self::Correct { text, .. } => text,
+        }
+    }
+
+    fn fingerprint(&self) -> Result<[u8; 32], StoreError> {
+        if !pm_core::valid_text(self.text()) {
+            return Err(StoreError::Invalid);
+        }
+        let mut fingerprint = Sha256::new();
+        if let Self::Correct {
+            fact_id,
+            effective_at,
+            ..
+        } = self
+        {
+            let instant =
+                OffsetDateTime::parse(effective_at, &Rfc3339).map_err(|_| StoreError::Invalid)?;
+            if !instant.offset().is_utc() || utc(instant)? != *effective_at {
+                return Err(StoreError::Invalid);
+            }
+            // UUID and canonical UTC time have fixed widths. The method is
+            // bound separately, and save retains its existing text fingerprint.
+            fingerprint.update(fact_id.as_bytes());
+            fingerprint.update(effective_at.as_bytes());
+        }
+        fingerprint.update(self.text().as_bytes());
+        Ok(fingerprint.finalize().into())
+    }
+}
+
+pub struct RevisionReceipt {
     pub fact_id: Id,
     pub revision_id: Id,
+    pub recorded_at: String,
+}
+
+struct TicketState {
+    state: String,
+    fingerprint: Option<[u8; 32]>,
+    fact: Option<[u8; 16]>,
+    revision: Option<[u8; 16]>,
+}
+
+fn checked_ticket(
+    db: &Connection,
+    project: Id,
+    generation: i64,
+    principal: &str,
+    method: WriteMethod,
+    ticket: &Ticket,
+    now: &str,
+) -> Result<TicketState, StoreError> {
+    db.query_one(
+        "SELECT state,fingerprint,fact_id,revision_id FROM tickets WHERE id=?1 AND project_id=?2
+         AND generation=?3 AND principal=?6 AND method=?7 AND deadline=?4 AND deadline>?5",
+        params![
+            ticket.id.as_bytes(),
+            project.as_bytes(),
+            generation,
+            ticket.expires_at,
+            now,
+            principal,
+            method.as_str()
+        ],
+        |row| {
+            Ok(TicketState {
+                state: row.get(0)?,
+                fingerprint: row.get(1)?,
+                fact: row.get(2)?,
+                revision: row.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|_| StoreError::Locked)?
+    .ok_or(StoreError::ExpiredMutation)
+}
+
+fn append_revision(
+    db: &Connection,
+    project: Id,
+    principal: &str,
+    write: RevisionWrite<'_>,
+    now: &str,
+) -> Result<RevisionReceipt, StoreError> {
+    let (fact, prior, effective) = match write {
+        RevisionWrite::Save(_) => {
+            let fact = Id::new();
+            db.execute(
+                "INSERT INTO facts(project_id,id) VALUES(?1,?2)",
+                [project.as_bytes(), fact.as_bytes()],
+            )
+            .map_err(|_| StoreError::Locked)?;
+            (fact, None, now)
+        }
+        RevisionWrite::Correct {
+            fact_id,
+            effective_at,
+            ..
+        } => {
+            let prior = db.query_one(
+                "SELECT id FROM revisions WHERE project_id=?1 AND fact_id=?2 ORDER BY sequence DESC LIMIT 1",
+                [project.as_bytes(), fact_id.as_bytes()],
+                |row| row.get::<_, [u8;16]>(0),
+            ).optional().map_err(|_| StoreError::Locked)?.ok_or(StoreError::NotFound)?;
+            (fact_id, Some(prior), effective_at)
+        }
+    };
+    let revision = Id::new();
+    let sequence = super::next_sequence(db, project)?;
+    db.execute(
+        "INSERT INTO revisions(project_id,fact_id,id,prior_revision_id,sequence,text,source,effective_at,recorded_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![project.as_bytes(), fact.as_bytes(), revision.as_bytes(), prior, sequence, write.text(), principal, effective, now],
+    ).map_err(|_| StoreError::Locked)?;
+    Ok(RevisionReceipt {
+        fact_id: fact,
+        revision_id: revision,
+        recorded_at: now.to_owned(),
+    })
+}
+
+fn replay_revision(
+    db: &Connection,
+    project: Id,
+    state: &TicketState,
+    fingerprint: [u8; 32],
+) -> Result<RevisionReceipt, StoreError> {
+    if state.fingerprint != Some(fingerprint) {
+        return Err(StoreError::Conflict);
+    }
+    let fact = state.fact.ok_or(StoreError::Locked)?;
+    let revision = state.revision.ok_or(StoreError::Locked)?;
+    let recorded_at = db
+        .query_one(
+            "SELECT recorded_at FROM revisions WHERE project_id=?1 AND fact_id=?2 AND id=?3",
+            params![project.as_bytes(), fact, revision],
+            |row| row.get(0),
+        )
+        .map_err(|_| StoreError::Locked)?;
+    Ok(RevisionReceipt {
+        fact_id: Id::from_bytes(fact),
+        revision_id: Id::from_bytes(revision),
+        recorded_at,
+    })
 }
 
 impl Vault {
@@ -142,11 +324,11 @@ impl Vault {
         project: &Project,
         ticket: &Ticket,
         text: &str,
-    ) -> Result<SaveReceipt, StoreError> {
+    ) -> Result<RevisionReceipt, StoreError> {
         self.save_checked(project, Principal::Local, ticket, text, || Ok(()))
     }
 
-    /// Hold the returned authorization through the effect and receipt commit.
+    /// Hold the returned authorization through the save and receipt commit.
     /// # Errors
     /// Rejects invalid or unauthorized operations, ticket binding failures and conflicts.
     pub fn save_checked<G>(
@@ -156,12 +338,28 @@ impl Vault {
         ticket: &Ticket,
         text: &str,
         authorize_commit: impl FnOnce() -> Result<G, StoreError>,
-    ) -> Result<SaveReceipt, StoreError> {
-        use rusqlite::{OptionalExtension, TransactionBehavior};
-        use sha2::{Digest, Sha256};
-        if !pm_core::valid_text(text) {
-            return Err(StoreError::Invalid);
-        }
+    ) -> Result<RevisionReceipt, StoreError> {
+        self.write_revision_checked(
+            project,
+            principal,
+            ticket,
+            RevisionWrite::Save(text),
+            authorize_commit,
+        )
+    }
+
+    /// Append one immutable revision and receipt, or replay a matching receipt.
+    /// # Errors
+    /// Rejects invalid or unauthorized operations, unknown facts and ticket binding failures.
+    pub fn write_revision_checked<G>(
+        &mut self,
+        project: &Project,
+        principal: Principal,
+        ticket: &Ticket,
+        write: RevisionWrite<'_>,
+        authorize_commit: impl FnOnce() -> Result<G, StoreError>,
+    ) -> Result<RevisionReceipt, StoreError> {
+        let fingerprint = write.fingerprint()?;
         if ticket.generation != project.generation {
             return Err(StoreError::StaleGeneration);
         }
@@ -171,55 +369,33 @@ impl Vault {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| StoreError::Locked)?;
         let now = utc(OffsetDateTime::now_utc())?;
-        let current:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND generation=?2 AND root COLLATE BINARY=?3)",
-            params![project.id.as_bytes(),generation,project.canonical_root],|row|row.get(0)).map_err(|_|StoreError::Locked)?;
+        let current: bool = tx.query_one(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND generation=?2 AND root COLLATE BINARY=?3)",
+            params![project.id.as_bytes(), generation, project.canonical_root],
+            |row| row.get(0),
+        ).map_err(|_| StoreError::Locked)?;
         if !current {
             return Err(StoreError::StaleGeneration);
         }
-        let principal = save_principal(&tx, project, principal)?;
-        let (state,stored,fact,revision)=tx.query_one(
-            "SELECT state,fingerprint,fact_id,revision_id FROM tickets WHERE id=?1 AND project_id=?2
-             AND generation=?3 AND principal=?6 AND method='memory.save' AND deadline=?4 AND deadline>?5",
-            params![ticket.id.as_bytes(),project.id.as_bytes(),generation,ticket.expires_at,now,principal],
-            |r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<[u8;32]>>(1)?,r.get::<_,Option<[u8;16]>>(2)?,r.get::<_,Option<[u8;16]>>(3)?))
-        ).optional().map_err(|_|StoreError::Locked)?.ok_or(StoreError::ExpiredMutation)?;
-        // The method is bound separately. Its only parameter is exact UTF-8 text.
-        let fingerprint: [u8; 32] = Sha256::digest(text.as_bytes()).into();
-        match state.as_str() {
-            "committed" => {
-                if stored != Some(fingerprint) {
-                    return Err(StoreError::Conflict);
-                }
-                return Ok(SaveReceipt {
-                    fact_id: Id::from_bytes(fact.ok_or(StoreError::Locked)?),
-                    revision_id: Id::from_bytes(revision.ok_or(StoreError::Locked)?),
-                });
-            }
+        let method = write.method();
+        let principal = write_principal(&tx, project, principal, method)?;
+        let state = checked_ticket(
+            &tx, project.id, generation, &principal, method, ticket, &now,
+        )?;
+        match state.state.as_str() {
+            "committed" => return replay_revision(&tx, project.id, &state, fingerprint),
             "pending" => (),
             _ => return Err(StoreError::ExpiredMutation),
         }
-        let fact_id = Id::new();
-        let revision_id = Id::new();
-        tx.execute(
-            "INSERT INTO facts(project_id,id) VALUES(?1,?2)",
-            [project.id.as_bytes(), fact_id.as_bytes()],
-        )
-        .map_err(|_| StoreError::Locked)?;
-        let sequence = super::next_sequence(&tx, project.id)?;
-        tx.execute(
-            "INSERT INTO revisions(project_id,fact_id,id,sequence,text,source,effective_at,recorded_at)
-             VALUES(?1,?2,?3,?4,?5,?7,?6,?6)",
-            params![project.id.as_bytes(),fact_id.as_bytes(),revision_id.as_bytes(),sequence,text,now,principal],
-        )
-        .map_err(|_| StoreError::Locked)?;
+        let receipt = append_revision(&tx, project.id, &principal, write, &now)?;
         let changed = tx
             .execute(
                 "UPDATE tickets SET state='committed',fingerprint=?1,fact_id=?2,revision_id=?3
-            WHERE id=?4 AND project_id=?5 AND state='pending' AND deadline>?6",
+             WHERE id=?4 AND project_id=?5 AND state='pending' AND deadline>?6",
                 params![
                     fingerprint,
-                    fact_id.as_bytes(),
-                    revision_id.as_bytes(),
+                    receipt.fact_id.as_bytes(),
+                    receipt.revision_id.as_bytes(),
                     ticket.id.as_bytes(),
                     project.id.as_bytes(),
                     utc(OffsetDateTime::now_utc())?
@@ -231,9 +407,6 @@ impl Vault {
         }
         let _authorization = authorize_commit()?;
         tx.commit().map_err(|_| StoreError::Locked)?;
-        Ok(SaveReceipt {
-            fact_id,
-            revision_id,
-        })
+        Ok(receipt)
     }
 }

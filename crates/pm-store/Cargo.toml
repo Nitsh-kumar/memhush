@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 [dependencies]
 sha2 = "0.11"
-time = { version = "0.3", features = ["formatting", "macros"] }
+time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 pm-core = { path = "../pm-core" }
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }
 rustix = { version = "1", features = ["process"] }

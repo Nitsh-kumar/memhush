@@ -1,6 +1,6 @@
 mod grants;
 mod tickets;
-pub use tickets::{SaveReceipt, Ticket};
+pub use tickets::{RevisionReceipt, RevisionWrite, Ticket};
 #[cfg(test)]
 mod migration_tests;
 mod reads;

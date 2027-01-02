@@ -693,3 +693,117 @@ fn bind_adapter_fixture(server: &crate::Server, sid: &str, host: pm_core::Host) 
         adapter_id: pm_core::Id::new(),
     };
 }
+
+#[test]
+fn correction_preserves_fact_identity_and_replays_only_the_bound_request() {
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let keys = Keys::default();
+    let dir = fixture.path().canonicalize().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let foreign = vault.register(other.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&project).unwrap();
+    let original = vault
+        .save_local(&project, &ticket, "synthetic original")
+        .unwrap();
+    let ticket = vault.begin_local_save(&foreign).unwrap();
+    let foreign = vault
+        .save_local(&foreign, &ticket, "synthetic foreign")
+        .unwrap();
+    let mut state = State::new(&dir);
+    state.vault = Some(vault);
+    let server = Arc::new(crate::Server::new(state));
+    let (mut client, worker) = observed_client(&server, |_| {});
+    let sid = open_session(&mut client, root.path());
+    let issued = exchange(
+        &mut client,
+        "mutation.begin",
+        json!({"method":"memory.correct"}),
+        Some(&sid),
+    );
+    assert_eq!(issued["ok"], true);
+    let ticket = &issued["result"];
+    let effective = "2099-01-02T00:00:00.000000Z";
+    let text = "synthetic correction";
+    let mut mutate =
+        |method: &str, params: Value| scoped_mutation(&mut client, &sid, ticket, method, &params);
+    let correction = |fact: pm_core::Id, text: &str, effective_at: &str| json!({"fact_id":fact.to_string(),"text":text,"effective_at":effective_at});
+    assert_eq!(
+        mutate("memory.save", json!({"text":text}))["error"]["code"],
+        "expired_mutation"
+    );
+    assert_eq!(
+        mutate(
+            "memory.correct",
+            correction(original.fact_id, text, "2099-01-02")
+        )["error"]["code"],
+        "invalid"
+    );
+    for id in [foreign.fact_id, pm_core::Id::new()] {
+        assert_eq!(
+            mutate("memory.correct", correction(id, text, effective))["error"]["code"],
+            "not_found"
+        );
+    }
+    let args = correction(original.fact_id, text, effective);
+    let corrected = mutate("memory.correct", args.clone());
+    assert_eq!(corrected["ok"], true);
+    let receipt = &corrected["result"];
+    assert_eq!(receipt["fact_id"], original.fact_id.to_string());
+    assert_ne!(receipt["revision_id"], original.revision_id.to_string());
+    assert_eq!(receipt["pinned"], false);
+    assert_eq!(&mutate("memory.correct", args)["result"], receipt);
+    assert_eq!(
+        mutate(
+            "memory.correct",
+            correction(original.fact_id, "synthetic altered", effective)
+        )["error"]["code"],
+        "conflict"
+    );
+    let params = json!({"fact_id":original.fact_id.to_string()});
+    let history = exchange(&mut client, "memory.history", params, Some(&sid));
+    let revisions = history["result"]["revisions"].as_array().unwrap();
+    assert_eq!(revisions.len(), 2);
+    assert_eq!(
+        revisions[0]["revision_id"],
+        original.revision_id.to_string()
+    );
+    assert_eq!(
+        revisions[1]["prior_revision_id"],
+        original.revision_id.to_string()
+    );
+    assert_eq!(revisions[1]["revision_id"], receipt["revision_id"]);
+    assert_eq!(revisions[1]["recorded_at"], receipt["recorded_at"]);
+    assert_eq!(revisions[1]["effective_at"], effective);
+    assert!(revisions[1]["text"].eq(text));
+    assert_eq!(revisions[1]["source"], "local");
+    assert_eq!(revisions[1]["sequence"], 2);
+    drop(client);
+    worker.join().unwrap();
+}
+
+fn scoped_mutation(
+    client: &mut BufReader<UnixStream>,
+    sid: &str,
+    ticket: &Value,
+    method: &str,
+    params: &Value,
+) -> Value {
+    let id = pm_core::Id::new().to_string();
+    send(
+        client,
+        &json!({
+            "v":1,"id":id,"session":sid,"method":method,"params":params,
+            "mutation_id":ticket["mutation_id"],"expires_at":ticket["expires_at"],"generation":ticket["generation"]
+        }),
+    );
+    let reply = receive(client);
+    assert_eq!(reply["id"], id);
+    reply
+}
