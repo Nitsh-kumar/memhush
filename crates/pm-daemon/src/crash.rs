@@ -201,14 +201,153 @@ fn cli_retries_a_lost_save_reply_with_the_original_ticket() {
 }
 
 pub(super) fn before_delivery(reply: &serde_json::Value) {
-    if reply["result"]["fact_id"].is_string()
-        && reply["result"]["revision_id"].is_string()
-        && std::env::var("MEMHUSH_CRASH_CHILD").as_deref() == Ok("pause")
-    {
+    let result = &reply["result"];
+    let interrupt = match std::env::var("MEMHUSH_CRASH_CHILD").as_deref() {
+        Ok("pause") => result["fact_id"].is_string() && result["revision_id"].is_string(),
+        Ok("memory.forget") => result["forgotten"] == true,
+        Ok("memory.purge") => result["purged"] == true,
+        _ => false,
+    };
+    if interrupt && reply["ok"] == true {
         let socket = std::path::PathBuf::from(std::env::var_os("MEMHUSH_SOCKET").unwrap());
         std::fs::File::create_new(socket.with_file_name("committed")).unwrap();
         // The parent kills this process. Never emit a late reply if it disappears.
         std::thread::sleep(Duration::from_secs(10));
         std::process::exit(1);
     }
+}
+
+fn begin(client: &mut BufReader<UnixStream>, sid: &str, method: &str) -> Value {
+    let reply = scoped(
+        client,
+        "mutation.begin",
+        json!({"method":method}),
+        Some(sid),
+    );
+    assert_eq!(reply["ok"], true);
+    reply["result"].clone()
+}
+
+fn send_erasure(
+    client: &mut BufReader<UnixStream>,
+    sid: &str,
+    ticket: &Value,
+    method: &str,
+    params: &Value,
+) -> String {
+    let id = pm_core::Id::new().to_string();
+    let frame = json!({"id":id,"v":1,"method":method,"session":sid,"params":params,
+        "mutation_id":ticket["mutation_id"],"generation":ticket["generation"],"expires_at":ticket["expires_at"]});
+    writeln!(client.get_mut(), "{frame}").unwrap();
+    id
+}
+
+fn receive_erasure(client: &mut BufReader<UnixStream>, id: &str) -> Value {
+    use std::io::BufRead;
+    let mut line = String::new();
+    client.read_line(&mut line).unwrap();
+    check_private(line.as_bytes());
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["id"], id);
+    reply
+}
+
+#[test]
+fn lost_erasure_reply_forget() {
+    interrupt_erasure("memory.forget");
+}
+
+#[test]
+fn lost_erasure_reply_purge() {
+    interrupt_erasure("memory.purge");
+}
+
+fn interrupt_erasure(method: &str) {
+    let fixture = Fixture::new();
+    let dir = fixture.0.path().canonicalize().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (daemon, mut admin) = launch(&dir, method);
+    initialize_project(&mut admin, root.path());
+    let (mut client, sid) = local_session(&dir, root.path());
+    let save = begin(&mut client, &sid, "memory.save");
+    let text = "synthetic-project-before-erasure";
+    let saved = submit(&mut client, &sid, &save, text);
+    assert!(saved["result"]["fact_id"].is_string());
+    let target = json!({"fact_id":saved["result"]["fact_id"]});
+    let purge = method == "memory.purge";
+    let params = if purge {
+        json!({"confirmed":true})
+    } else {
+        target.clone()
+    };
+    let ticket = begin(&mut client, &sid, method);
+    send_erasure(&mut client, &sid, &ticket, method, &params);
+    wait_for_commit(&dir);
+    drop(daemon);
+    assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+
+    let (_daemon, mut admin) = launch(&dir, "recover");
+    assert_eq!(
+        call(&mut admin, "memory.health", json!({}))["result"]["locked"],
+        true
+    );
+    assert_eq!(call(&mut admin, "admin.unlock", json!({}))["ok"], true);
+    let (mut client, sid) = local_session(&dir, root.path());
+    let status = scoped(&mut client, "memory.status", json!({}), Some(&sid));
+    assert_eq!(status["result"]["fact_count"], 0);
+    let generation = status["result"]["generation"].as_u64().unwrap();
+    assert_eq!(
+        generation,
+        ticket["generation"].as_u64().unwrap() + u64::from(purge)
+    );
+    assert_eq!(
+        scoped(&mut client, "memory.history", target, Some(&sid))["error"]["code"],
+        "not_found"
+    );
+    let fresh = begin(&mut client, &sid, "memory.save");
+    let new = submit(&mut client, &sid, &fresh, "synthetic-project-after-erasure");
+    assert!(new["result"]["fact_id"].is_string());
+    assert_eq!(
+        submit(&mut client, &sid, &save, text)["error"]["code"],
+        if purge {
+            "stale_generation"
+        } else {
+            "expired_mutation"
+        }
+    );
+    // Explicit denial probes only after checking the fresh generation.
+    let id = send_erasure(&mut client, &sid, &ticket, method, &params);
+    let reply = receive_erasure(&mut client, &id);
+    if purge {
+        assert_eq!(reply["error"]["code"], "stale_generation");
+        let mut altered = ticket;
+        altered["generation"] = json!(generation);
+        let id = send_erasure(&mut client, &sid, &altered, method, &params);
+        assert_eq!(
+            receive_erasure(&mut client, &id)["error"]["code"],
+            "expired_mutation"
+        );
+        let mut substituted = save;
+        substituted["generation"] = json!(generation);
+        assert_eq!(
+            submit(&mut client, &sid, &substituted, text)["error"]["code"],
+            "expired_mutation"
+        );
+    } else {
+        assert_eq!(reply["result"], json!({"forgotten":true}));
+    }
+    assert_eq!(
+        scoped(&mut client, "memory.status", json!({}), Some(&sid))["result"]["fact_count"],
+        1
+    );
+    let history = scoped(
+        &mut client,
+        "memory.history",
+        json!({"fact_id":new["result"]["fact_id"]}),
+        Some(&sid),
+    );
+    assert_eq!(
+        history["result"]["revisions"][0]["revision_id"],
+        new["result"]["revision_id"]
+    );
 }
