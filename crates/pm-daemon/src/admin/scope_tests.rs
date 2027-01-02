@@ -738,13 +738,15 @@ fn correction_preserves_fact_identity_and_replays_only_the_bound_request() {
         mutate("memory.save", json!({"text":text}))["error"]["code"],
         "expired_mutation"
     );
-    assert_eq!(
-        mutate(
-            "memory.correct",
-            correction(original.fact_id, text, "2099-01-02")
-        )["error"]["code"],
-        "invalid"
-    );
+    for invalid in ["2099-01-02", "2016-12-31T23:59:60.000000Z"] {
+        assert_eq!(
+            mutate(
+                "memory.correct",
+                correction(original.fact_id, text, invalid)
+            )["error"]["code"],
+            "invalid"
+        );
+    }
     for id in [foreign.fact_id, pm_core::Id::new()] {
         assert_eq!(
             mutate("memory.correct", correction(id, text, effective))["error"]["code"],

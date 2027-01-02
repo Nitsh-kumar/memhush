@@ -43,6 +43,11 @@ fn canonical_effective_at(raw: &str) -> Result<String, StoreError> {
         return Err(StoreError::Invalid);
     }
     let instant = OffsetDateTime::parse(raw, &Rfc3339).map_err(|_| StoreError::Invalid)?;
+    // The parser represents a leap second as the final nanosecond of the
+    // preceding second. Reject it instead of rounding to a different time.
+    if !instant.nanosecond().is_multiple_of(1_000) {
+        return Err(StoreError::Invalid);
+    }
     utc(instant)
 }
 
