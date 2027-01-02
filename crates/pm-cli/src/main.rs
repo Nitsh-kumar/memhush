@@ -204,6 +204,10 @@ fn main() {
             }
             facts::retrieve(command, k)
         }
+        (Some("generation"), None) => facts::generation(),
+        (Some("purge"), Some(flag)) if flag == "--confirm" && args.next().is_none() => {
+            facts::purge()
+        }
         (Some("forget"), Some(id)) => {
             let fact = parse_id(&id);
             let ticket = flag_value(&mut args, "--ticket");
@@ -258,7 +262,7 @@ fn flag_value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Option<S
 
 fn usage() -> ! {
     eprintln!(
-        "usage: memhush <status|doctor|init|unlock|lock|register ROOT|save [--ticket TICKET]|\n       correct FACT_ID --effective-at UTC [--ticket TICKET]|history FACT_ID [--after-sequence N]|\n       pin FACT_ID REVISION_ID [--ticket TICKET]|unpin FACT_ID REVISION_ID [--ticket TICKET]|\n       search [--k N]|recall [--k N]|forget FACT_ID [--ticket TICKET]>"
+        "usage: memhush <status|doctor|init|unlock|lock|register ROOT|save [--ticket TICKET]|\n       correct FACT_ID --effective-at UTC [--ticket TICKET]|history FACT_ID [--after-sequence N]|\n       pin FACT_ID REVISION_ID [--ticket TICKET]|unpin FACT_ID REVISION_ID [--ticket TICKET]|\n       search [--k N]|recall [--k N]|forget FACT_ID [--ticket TICKET]|purge --confirm|generation>"
     );
     std::process::exit(2);
 }
