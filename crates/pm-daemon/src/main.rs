@@ -128,6 +128,16 @@ fn handle(
         admin::observe_request("before_delivery");
         #[cfg(all(test, target_os = "macos"))]
         crash::before_delivery(&reply);
+        // The active slot excludes concurrent writes, but scheduled changes
+        // can become effective while a successful read awaits delivery.
+        let reply = if request.method == "memory.pins" && reply["ok"] == true {
+            let Ok(mut state) = server.state.lock() else {
+                return Ok(());
+            };
+            response(&request, &mut state, session, &permit)
+        } else {
+            reply
+        };
         // A committed operation keeps its acknowledgment. Lock cannot
         // acquire the active slot until that delivery ends.
         let committed = request.acknowledges_effect() && reply["ok"] == true;

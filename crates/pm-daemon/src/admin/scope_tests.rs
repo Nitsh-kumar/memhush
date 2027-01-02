@@ -966,3 +966,82 @@ fn pin_confirms_only_the_current_revision_and_a_correction_clears_it() {
     drop(client);
     worker.join().unwrap();
 }
+
+#[test]
+fn scheduled_pin_expires_while_waiting_for_delivery() {
+    use pm_core::{Principal::Local, WriteMethod};
+    use pm_store::{PinChange, RevisionWrite};
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = fixture.path().canonicalize().unwrap();
+    let keys = Keys::default();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let save = vault.begin_local_save(&project).unwrap();
+    let saved = vault
+        .save_local(&project, &save, "synthetic initial")
+        .unwrap();
+    let correction = vault
+        .begin_write_checked(&project, Local, WriteMethod::Correct, || Ok(()))
+        .unwrap();
+    let deadline = (OffsetDateTime::now_utc() + time::Duration::seconds(1))
+        .replace_microsecond(123_456)
+        .unwrap()
+        + time::Duration::milliseconds(500);
+    let effective = deadline.format(&Rfc3339).unwrap();
+    vault
+        .write_revision_checked(
+            &project,
+            Local,
+            &correction,
+            RevisionWrite::Correct {
+                fact_id: saved.fact_id,
+                text: "synthetic scheduled",
+                effective_at: &effective,
+            },
+            || Ok(()),
+        )
+        .unwrap();
+    let approval = vault
+        .begin_write_checked(&project, Local, WriteMethod::Pin, || Ok(()))
+        .unwrap();
+    vault
+        .set_pin_checked(
+            &project,
+            Local,
+            &approval,
+            &PinChange {
+                fact_id: saved.fact_id,
+                revision_id: saved.revision_id,
+                enabled: true,
+            },
+            || Ok(()),
+        )
+        .unwrap();
+    let mut state = State::new(&dir);
+    state.vault = Some(vault);
+    let server = Arc::new(crate::Server::new(state));
+    let mut deliveries = 0;
+    let (mut client, worker) = observed_client(&server, move |event| {
+        if event == "before_delivery" {
+            deliveries += 1;
+            if deliveries == 3 {
+                let remaining = deadline - OffsetDateTime::now_utc();
+                assert!(remaining.is_positive());
+                std::thread::sleep(remaining.unsigned_abs());
+            }
+        }
+    });
+    let sid = open_session(&mut client, root.path());
+    for expected in [1, 0] {
+        let reply = exchange(&mut client, "memory.pins", json!({}), Some(&sid));
+        assert_eq!(reply["result"]["facts"].as_array().unwrap().len(), expected);
+    }
+    drop(client);
+    worker.join().unwrap();
+}
