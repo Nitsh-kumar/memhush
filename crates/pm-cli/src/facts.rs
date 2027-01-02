@@ -1,5 +1,6 @@
-//! Explicit local writes over a project-bound daemon connection.
+//! Fact operations over a project-bound local daemon connection.
 use super::{connect, denial, request_on};
+use pm_core::{Id, WriteMethod};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{self, BufReader, Read, Write};
@@ -63,8 +64,7 @@ impl Ticket {
         self.mutation_id.parse::<pm_core::Id>().is_ok()
             && self.generation == session.opened.generation
             && self.expires_at.len() <= 64
-            && OffsetDateTime::parse(&self.expires_at, &Rfc3339)
-                .is_ok_and(|expiry| expiry.offset().is_utc())
+            && is_utc_timestamp(&self.expires_at)
     }
 }
 
@@ -75,7 +75,91 @@ struct Saved {
     revision_id: String,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Corrected {
+    fact_id: String,
+    revision_id: String,
+    recorded_at: String,
+    pinned: bool,
+}
+
 pub(super) fn save(original: Option<&str>) -> io::Result<()> {
+    write::<Saved>(WriteMethod::Save, json!({}), original, "save", |receipt| {
+        receipt.fact_id.parse::<Id>().is_ok() && receipt.revision_id.parse::<Id>().is_ok()
+    })
+}
+
+pub(super) fn correct(fact_id: Id, effective_at: &str, original: Option<&str>) -> io::Result<()> {
+    if !is_utc_timestamp(effective_at) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    write::<Corrected>(
+        WriteMethod::Correct,
+        json!({"fact_id":fact_id.to_string(),"effective_at":effective_at}),
+        original,
+        "correct FACT_ID --effective-at UTC",
+        |receipt| {
+            receipt.fact_id.parse::<Id>() == Ok(fact_id)
+                && receipt.revision_id.parse::<Id>().is_ok()
+                && is_utc_timestamp(&receipt.recorded_at)
+                && !receipt.pinned
+        },
+    )
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryPage {
+    fact_id: String,
+    revisions: Vec<HistoryRevision>,
+    #[serde(deserialize_with = "nullable")]
+    next_sequence: Option<u64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryRevision {
+    revision_id: String,
+    #[serde(deserialize_with = "nullable")]
+    prior_revision_id: Option<String>,
+    sequence: u64,
+    source: String,
+    text: String,
+    effective_at: String,
+    recorded_at: String,
+}
+
+fn nullable<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    Option::deserialize(input)
+}
+
+pub(super) fn history(fact_id: Id, after_sequence: Option<u64>) -> io::Result<()> {
+    let mut session = ProjectSession::open()?;
+    let mut params = json!({"fact_id":fact_id.to_string()});
+    if let Some(after_sequence) = after_sequence {
+        params["after_sequence"] = json!(after_sequence);
+    }
+    let page: HistoryPage = session.request(json!({"method":"memory.history","params":params}))?;
+    if page.fact_id.parse::<Id>() != Ok(fact_id) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    print_json(&page)
+}
+
+fn is_utc_timestamp(value: &str) -> bool {
+    OffsetDateTime::parse(value, &Rfc3339).is_ok_and(|instant| instant.offset().is_utc())
+}
+
+fn write<T: serde::de::DeserializeOwned + Serialize>(
+    method: WriteMethod,
+    mut params: Value,
+    original: Option<&str>,
+    retry_command: &str,
+    valid_receipt: impl FnOnce(&T) -> bool,
+) -> io::Result<()> {
     let mut bytes = Vec::new();
     io::stdin()
         .lock()
@@ -85,39 +169,40 @@ pub(super) fn save(original: Option<&str>) -> io::Result<()> {
     if !pm_core::valid_text(&text) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    params["text"] = json!(text);
     let mut session = ProjectSession::open()?;
+    let method = method.as_str();
     let ticket: Ticket = match original {
         Some(ticket) => Ticket::parse(ticket)?,
-        None => {
-            session.request(json!({"method":"mutation.begin","params":{"method":"memory.save"}}))?
-        }
+        None => session.request(json!({"method":"mutation.begin","params":{"method":method}}))?,
     };
     if !ticket.valid_for(&session) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let result = submit_save(&mut session, &ticket, &text);
+    let result = session
+        .request(json!({
+            "method":method,"params":params,
+            "mutation_id":ticket.mutation_id,"generation":ticket.generation,"expires_at":ticket.expires_at
+        }))
+        .and_then(|receipt: T| {
+            if !valid_receipt(&receipt) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            print_json(&receipt)
+        });
     if let Err(error) = &result
         && denial(error).is_none_or(|error| matches!(error.code.as_str(), "locked" | "daemon_busy"))
     {
         eprintln!(
-            "To retry with the same text, use memhush save --ticket {}:{}:{}",
+            "To retry with the same text, use memhush {retry_command} --ticket {}:{}:{}",
             ticket.generation, ticket.mutation_id, ticket.expires_at
         );
     }
     result
 }
 
-fn submit_save(session: &mut ProjectSession, ticket: &Ticket, text: &str) -> io::Result<()> {
-    let result: Saved = session.request(json!({
-        "method":"memory.save","params":{"text":text},
-        "mutation_id":ticket.mutation_id,"generation":ticket.generation,"expires_at":ticket.expires_at
-    }))?;
-    if result.fact_id.parse::<pm_core::Id>().is_err()
-        || result.revision_id.parse::<pm_core::Id>().is_err()
-    {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
+fn print_json(result: &impl Serialize) -> io::Result<()> {
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, &result)?;
+    serde_json::to_writer(&mut output, result)?;
     writeln!(output)
 }
