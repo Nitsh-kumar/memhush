@@ -3,6 +3,7 @@ mod admin;
 mod facts;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::{fs::FileTypeExt, net::UnixStream};
 use std::path::PathBuf;
@@ -155,10 +156,7 @@ fn health(doctor: bool) -> io::Result<()> {
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
-    let result = match (
-        command.as_deref().and_then(std::ffi::OsStr::to_str),
-        args.next(),
-    ) {
+    let result = match (command.as_deref().and_then(OsStr::to_str), args.next()) {
         (Some("status"), None) => health(false),
         (Some("doctor"), None) => health(true),
         (Some("init"), None) => admin::init(),
@@ -173,6 +171,24 @@ fn main() {
                 },
                 None => usage(),
             }
+        }
+        (Some("correct"), Some(id)) => {
+            let id = fact_id(&id);
+            let effective_at = flag_value(&mut args, "--effective-at").unwrap_or_else(|| usage());
+            let ticket = flag_value(&mut args, "--ticket");
+            if args.next().is_some() {
+                usage();
+            }
+            facts::correct(id, &effective_at, ticket.as_deref())
+        }
+        (Some("history"), Some(id)) => {
+            let id = fact_id(&id);
+            let after_sequence = flag_value(&mut args, "--after-sequence")
+                .map(|value| value.parse().unwrap_or_else(|_| usage()));
+            if args.next().is_some() {
+                usage();
+            }
+            facts::history(id, after_sequence)
         }
         (Some("register"), Some(path)) if args.next().is_none() => {
             admin::register(std::path::Path::new(&path))
@@ -191,9 +207,27 @@ fn main() {
     }
 }
 
+fn fact_id(value: &OsStr) -> pm_core::Id {
+    value
+        .to_str()
+        .and_then(|id| id.parse().ok())
+        .unwrap_or_else(|| usage())
+}
+
+fn flag_value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Option<String> {
+    args.next().map(|arg| {
+        if arg != flag {
+            usage();
+        }
+        args.next()
+            .and_then(|value| value.into_string().ok())
+            .unwrap_or_else(|| usage())
+    })
+}
+
 fn usage() -> ! {
     eprintln!(
-        "usage: memhush <status|doctor|init|unlock|lock|register ROOT|save [--ticket TICKET]>"
+        "usage: memhush <status|doctor|init|unlock|lock|register ROOT|save [--ticket TICKET]|\n       correct FACT_ID --effective-at UTC [--ticket TICKET]|history FACT_ID [--after-sequence N]>"
     );
     std::process::exit(2);
 }
