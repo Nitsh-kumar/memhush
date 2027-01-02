@@ -275,10 +275,23 @@ fn check_cli_edits(
         assert!(output.status.success());
         serde_json::from_slice(&output.stdout).unwrap()
     };
+    let revision = receipt["revision_id"].as_str().unwrap();
+    let pin = ["pin", fact, revision];
+    for (command, enabled) in [("pin", true), ("unpin", false), ("pin", true)] {
+        let result = success(&[command, fact, revision], "");
+        assert_eq!(
+            result,
+            json!({"fact_id":fact,"revision_id":revision,"enabled":enabled})
+        );
+    }
     let updated = success(&correct, edit);
+    let obsolete = invoke(project, &pin, b"");
+    assert_eq!(obsolete.status.code(), Some(1));
+    assert_eq!(obsolete.stdout.len(), 0);
+    check_private(&obsolete.stderr);
     assert_eq!(updated["fact_id"], fact);
     assert_eq!(updated["pinned"], false);
-    for args in [&correct[..], &["history", fact]] {
+    for args in [&correct[..], &["history", fact], &pin] {
         let denied = invoke(foreign, args, edit.as_bytes());
         assert_eq!(denied.status.code(), Some(1));
         assert_eq!(denied.stdout.len(), 0);
