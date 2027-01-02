@@ -1,5 +1,5 @@
 //! Explicit local writes over a project-bound daemon connection.
-use super::{connect, request_on};
+use super::{connect, denial, request_on};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{self, BufReader, Read, Write};
@@ -96,7 +96,9 @@ pub(super) fn save(original: Option<&str>) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let result = submit_save(&mut session, &ticket, &text);
-    if result.is_err() {
+    if let Err(error) = &result
+        && denial(error).is_none_or(|error| matches!(error.code.as_str(), "locked" | "daemon_busy"))
+    {
         eprintln!(
             "To retry with the same text, use memhush save --ticket {}:{}:{}",
             ticket.generation, ticket.mutation_id, ticket.expires_at

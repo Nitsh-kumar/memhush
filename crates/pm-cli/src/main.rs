@@ -21,6 +21,34 @@ struct Success<T> {
     result: T,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Failure {
+    v: u64,
+    id: String,
+    ok: bool,
+    #[serde(deserialize_with = "object")]
+    error: Denial,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Denial {
+    code: String,
+}
+
+impl std::fmt::Display for Denial {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.code)
+    }
+}
+
+impl std::error::Error for Denial {}
+
+fn denial(error: &io::Error) -> Option<&Denial> {
+    error.get_ref()?.downcast_ref()
+}
+
 // Serde structs also accept positional arrays by default. Require a named map.
 fn object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(input: D) -> Result<T, D::Error> {
     struct Object<T>(std::marker::PhantomData<T>);
@@ -81,11 +109,33 @@ fn request_on<T: serde::de::DeserializeOwned>(
     if line.last() != Some(&b'\n') || !line.trim_ascii_start().starts_with(b"{") {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let reply: Success<T> = serde_json::from_slice(&line)?;
-    if reply.v != 1 || reply.id != id || !reply.ok {
+    if let Ok(reply) = serde_json::from_slice::<Success<T>>(&line) {
+        return if reply.v == 1 && reply.id == id && reply.ok {
+            Ok(reply.result)
+        } else {
+            Err(io::ErrorKind::InvalidData.into())
+        };
+    }
+    let reply: Failure = serde_json::from_slice(&line)?;
+    if reply.v != 1
+        || reply.id != id
+        || reply.ok
+        || !matches!(
+            reply.error.code.as_str(),
+            "invalid"
+                | "unsupported_version"
+                | "locked"
+                | "forbidden"
+                | "daemon_busy"
+                | "stale_generation"
+                | "expired_mutation"
+                | "conflict"
+                | "not_found"
+        )
+    {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(reply.result)
+    Err(io::Error::other(reply.error))
 }
 
 fn health(doctor: bool) -> io::Result<()> {
@@ -129,8 +179,14 @@ fn main() {
         }
         _ => usage(),
     };
-    if result.is_err() {
-        eprintln!("Request unconfirmed. Check daemon availability and private socket settings.");
+    if let Err(error) = result {
+        if let Some(error) = denial(&error) {
+            eprintln!("Request denied ({error}).");
+        } else {
+            eprintln!(
+                "Request unconfirmed. Check daemon availability and private socket settings."
+            );
+        }
         std::process::exit(1);
     }
 }

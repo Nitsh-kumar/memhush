@@ -185,6 +185,18 @@ fn cli_retries_a_lost_save_reply_with_the_original_ticket() {
     assert_eq!(changed.status.code(), Some(1));
     assert_eq!(changed.stdout.len(), 0);
     check_private(&changed.stderr);
+    let diagnostics = String::from_utf8(changed.stderr).unwrap();
+    assert!(diagnostics.contains("Request denied (conflict)."));
+    assert!(!diagnostics.contains("--ticket"));
+    let expiry = ticket.splitn(3, ':').nth(2).unwrap();
+    let unknown = format!("1:{}:{expiry}", pm_core::Id::new());
+    let expired = submit_cli(text, Some(&unknown)).wait_with_output().unwrap();
+    assert_eq!(expired.status.code(), Some(1));
+    assert_eq!(expired.stdout.len(), 0);
+    check_private(&expired.stderr);
+    let diagnostics = String::from_utf8(expired.stderr).unwrap();
+    assert!(diagnostics.contains("Request denied (expired_mutation)."));
+    assert!(!diagnostics.contains("--ticket"));
     assert_eq!(count(), 1);
 }
 

@@ -9,18 +9,19 @@ Read first: `docs/requirements.md` (register), `docs/architecture.md`
 
 ## Status
 
-M1 development build for synthetic data only. The daemon starts locked and supports encrypted initialization, explicit unlock, project registration and lock. macOS tests use disposable Keychains. The SQLCipher experiment covers FTS5 and WAL recovery. Fact operations, search and host integration remain unfinished. See the [local readiness report](docs/evidence/v1-readiness.md).
+Development build for synthetic data only. The daemon starts locked and supports encrypted initialization, explicit unlock, project registration and lock. The CLI can save explicit facts in registered projects. Search, the rest of the fact lifecycle, and host integration are in development. See the [local readiness report](docs/evidence/v1-readiness.md).
 
-## Local M1 commands
+## Local development commands
 
 Use only a synthetic test setup. The daemon needs a physical absolute `MEMHUSH_SOCKET` in an owner-only 0700 directory outside checkouts. For encrypted operations on macOS, set `MEMHUSH_KEYCHAIN` on the daemon to the absolute path of a dedicated disposable Keychain. Never use personal entries. The CLI needs only the socket setting.
 
 - `memhush doctor` checks the private socket and protocol. `memhush status` reports daemon lock state.
 - `memhush init` requires confirmation. Losing the only key makes the store unrecoverable. Agent integrations start disabled. A shell under the same account can administer the store.
 - `memhush unlock` opens the encrypted store. `memhush register ROOT` previews the resolved project directory before confirmation. This grants no agent access.
+- Run `memhush save` inside a registered project and provide explicit UTF-8 text on standard input. The CLI returns the fact and revision IDs as JSON. Input must contain 1 to 8,192 bytes, including any trailing newline.
 - `memhush lock` closes the store. Every restart starts locked.
 
-If a request is unconfirmed, check the current state before taking further action. See the [test harness and interrupted initialization guidance](docs/harness.md).
+If a save reply is lost, use the printed `memhush save --ticket TICKET` command from the same project with the exact original input. Keep the original ticket for that save. If the ticket has expired, check the project before deciding whether to start a new save. See the [test harness and interrupted initialization guidance](docs/harness.md).
 
 ## Build and test
 
