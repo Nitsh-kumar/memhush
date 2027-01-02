@@ -1,5 +1,5 @@
 # Forget one fact by explicit ID
-Status: ready-for-agent
+Status: verified
 Scope: crates/pm-cli
 Blocked by: 07-cli-retrieval
 
