@@ -1392,3 +1392,82 @@ fn lexical_statistics_exclude_foreign_and_replaced_revisions_after_restart() {
         Err(StoreError::NotFound)
     ));
 }
+
+#[test]
+fn rollback_to_original_text_requires_fresh_approval_and_keeps_confirmation_order() {
+    use pm_core::{Principal::Local, WriteMethod};
+    use pm_store::{PinChange, RevisionWrite};
+    let (_dir, path, keys) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&path, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&path, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let begin = |vault: &mut Vault, method| {
+        vault
+            .begin_write_checked(&project, Local, method, || Ok(()))
+            .unwrap()
+    };
+    let confirm = |vault: &mut Vault, fact_id, revision_id| {
+        let ticket = begin(vault, WriteMethod::Pin);
+        vault.set_pin_checked(
+            &project,
+            Local,
+            &ticket,
+            &PinChange {
+                fact_id,
+                revision_id,
+                enabled: true,
+            },
+            || Ok(()),
+        )
+    };
+    let mut save = |text: &str| {
+        let ticket = begin(&mut vault, WriteMethod::Save);
+        vault.save_local(&project, &ticket, text).unwrap()
+    };
+    let original = "synthetic original";
+    let first = save(original);
+    let second = save("synthetic other");
+    confirm(&mut vault, second.fact_id, second.revision_id).unwrap();
+    confirm(&mut vault, first.fact_id, first.revision_id).unwrap();
+    let edit = |vault: &mut Vault, text: &str| {
+        let ticket = begin(vault, WriteMethod::Correct);
+        vault
+            .write_revision_checked(
+                &project,
+                Local,
+                &ticket,
+                RevisionWrite::Correct {
+                    fact_id: first.fact_id,
+                    text,
+                    effective_at: "2000-01-01T00:00:00.000000Z",
+                },
+                || Ok(()),
+            )
+            .unwrap()
+    };
+    let order = |vault: &Vault| {
+        vault
+            .pins(&project, 10)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.revision_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&vault), [first.revision_id, second.revision_id]);
+    let correction = edit(&mut vault, "synthetic corrected");
+    assert_eq!(order(&vault), [second.revision_id]);
+    confirm(&mut vault, first.fact_id, correction.revision_id).unwrap();
+    let rollback = edit(&mut vault, original);
+    assert_ne!(rollback.revision_id, first.revision_id);
+    assert_eq!(order(&vault), [second.revision_id]);
+    assert!(matches!(
+        confirm(&mut vault, first.fact_id, first.revision_id),
+        Err(StoreError::Invalid)
+    ));
+    confirm(&mut vault, first.fact_id, rollback.revision_id).unwrap();
+    confirm(&mut vault, second.fact_id, second.revision_id).unwrap();
+    vault.lock().unwrap();
+    let vault = Vault::unlock(&path, &keys).unwrap();
+    assert_eq!(order(&vault), [second.revision_id, rollback.revision_id]);
+}
