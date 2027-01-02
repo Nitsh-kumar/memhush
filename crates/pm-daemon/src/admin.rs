@@ -148,7 +148,7 @@ impl State {
                     authorize_commit,
                 ),
                 "memory.search" | "memory.recall" => {
-                    search::results(vault, project, principal, request)
+                    search::results(vault, project, principal, request, authorize_commit)
                 }
                 "memory.pin" => pins::write(vault, project, principal, request, authorize_commit),
                 "memory.pins" if principal == Principal::Local && params == &json!({}) => {

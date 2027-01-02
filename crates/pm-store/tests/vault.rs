@@ -1329,14 +1329,28 @@ fn lexical_statistics_exclude_foreign_and_replaced_revisions_after_restart() {
     };
     let first = save(&mut vault, &project, "synthetic café habitat");
     let second = save(&mut vault, &project, "synthetic alternative");
-    let baseline = vault.search(&project, "cafe", 20).unwrap();
+    let baseline = vault
+        .search_checked(&project, "cafe", 20, || Ok(()))
+        .unwrap();
     assert_eq!(baseline.len(), 1);
     assert_eq!(baseline[0].revision_id, first.revision_id);
-    assert_eq!(vault.search(&other, "cafe", 20).unwrap().len(), 0);
+    assert_eq!(
+        vault
+            .search_checked(&other, "cafe", 20, || Ok(()))
+            .unwrap()
+            .len(),
+        0
+    );
     for _ in 0..5 {
         save(&mut vault, &other, "café café café");
     }
-    assert_eq!(vault.search(&other, "cafe", 20).unwrap().len(), 5);
+    assert_eq!(
+        vault
+            .search_checked(&other, "cafe", 20, || Ok(()))
+            .unwrap()
+            .len(),
+        5
+    );
     let correct = |vault: &mut Vault, text: &str| {
         let ticket = vault
             .begin_write_checked(&project, Local, WriteMethod::Correct, || Ok(()))
@@ -1357,19 +1371,24 @@ fn lexical_statistics_exclude_foreign_and_replaced_revisions_after_restart() {
     };
     let changed = correct(&mut vault, "café café café");
     assert_eq!(
-        vault.search(&project, "cafe", 1).unwrap()[0].revision_id,
+        vault
+            .search_checked(&project, "cafe", 1, || Ok(()))
+            .unwrap()[0]
+            .revision_id,
         changed.revision_id
     );
     correct(&mut vault, "synthetic alternative");
     vault.lock().unwrap();
     let mut vault = Vault::unlock(&path, &keys).unwrap();
-    let refreshed = vault.search(&project, "cafe", 20).unwrap();
+    let refreshed = vault
+        .search_checked(&project, "cafe", 20, || Ok(()))
+        .unwrap();
     assert_eq!(refreshed.len(), 1);
     assert_eq!(refreshed[0].score.to_bits(), baseline[0].score.to_bits());
     let mut stale = project.clone();
     stale.generation += 1;
     assert!(matches!(
-        vault.search(&stale, "cafe", 20),
+        vault.search_checked(&stale, "cafe", 20, || Ok(())),
         Err(StoreError::NotFound)
     ));
 }

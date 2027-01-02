@@ -51,11 +51,12 @@ impl Vault {
     /// Rank literal query terms over this project's current revisions only.
     /// # Errors
     /// Rejects invalid queries, stale scopes and failed index updates.
-    pub fn search(
+    pub fn search_checked<G>(
         &mut self,
         project: &Project,
         query: &str,
         k: u8,
+        authorize_commit: impl FnOnce() -> Result<G, StoreError>,
     ) -> Result<Vec<SearchHit>, StoreError> {
         if !pm_core::valid_text(query) || query.trim().is_empty() || !(1..=20).contains(&k) {
             return Err(StoreError::Invalid);
@@ -74,6 +75,7 @@ impl Vault {
         let now = utc(OffsetDateTime::now_utc())?;
         refresh(&tx, project.id, &now).map_err(|_| StoreError::Locked)?;
         let hits = rank(&tx, project.id, &now, &expression, k).map_err(|_| StoreError::Locked)?;
+        let _authorization = authorize_commit()?;
         tx.commit().map_err(|_| StoreError::Locked)?;
         Ok(hits)
     }

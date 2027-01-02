@@ -2,11 +2,12 @@ use pm_core::{Permission, Principal, Project};
 use pm_store::{StoreError, Vault};
 use serde_json::{Value, json};
 
-pub(super) fn results(
+pub(super) fn results<G>(
     vault: &mut Vault,
     project: &Project,
     principal: Principal,
     request: &crate::Request,
+    authorize_commit: impl FnOnce() -> Result<G, StoreError>,
 ) -> Result<Value, StoreError> {
     if let Principal::Adapter { host, .. } = principal
         && !vault.grant_allows(project, host, Permission::Recall)?
@@ -30,7 +31,7 @@ pub(super) fn results(
     let empty = json!({"v":1,"id":request.id,"ok":true,"result":{"facts":[]}});
     let mut used = empty.to_string().len() + 1;
     let mut entries = Vec::new();
-    for hit in vault.search(project, query, k)? {
+    for hit in vault.search_checked(project, query, k, authorize_commit)? {
         let entry = json!({"fact_id":hit.fact_id.to_string(),"revision_id":hit.revision_id.to_string(),
             "text":hit.text,"source":hit.source,"effective_at":hit.effective_at,"score":hit.score});
         used += entry.to_string().len() + usize::from(!entries.is_empty());

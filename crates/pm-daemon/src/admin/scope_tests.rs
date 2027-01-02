@@ -1139,3 +1139,81 @@ fn lexical_results_rank_only_current_project_revisions() {
     drop(client);
     worker.join().unwrap();
 }
+
+#[test]
+fn lock_rolls_back_pending_lexical_index() {
+    use std::sync::mpsc::channel;
+
+    let fixture = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let keys = Keys::default();
+    let dir = fixture.path().canonicalize().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    Vault::initialize(&dir, &keys, true).unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    let project = vault.register(root.path(), true).unwrap();
+    let ticket = vault.begin_local_save(&project).unwrap();
+    vault
+        .save_local(&project, &ticket, "synthetic interrupted index")
+        .unwrap();
+    let mut state = State::new(&dir);
+    state.vault = Some(vault);
+    let server = Arc::new(crate::Server::new(state));
+
+    let (index_ready, index_waiting) = channel();
+    let (resume_index, index_resume) = channel();
+    let (mut writer, writer_worker) = observed_client(&server, move |event| {
+        if event == "before_commit" {
+            index_ready.send(()).unwrap();
+            index_resume.recv_timeout(WAIT).unwrap();
+        }
+    });
+    let sid = open_session(&mut writer, root.path());
+    send(
+        &mut writer,
+        &json!({"id":"search","v":1,"session":sid,"method":"memory.search","params":{"query":"synthetic"}}),
+    );
+    index_waiting.recv_timeout(WAIT).unwrap();
+
+    let (lock_ready, lock_waiting) = channel();
+    let (mut admin, admin_worker) = observed_client(&server, move |event| {
+        if event == "queued" {
+            lock_ready.send(()).unwrap();
+        }
+    });
+    send(
+        &mut admin,
+        &json!({"id":"lock","v":1,"method":"admin.lock","params":{}}),
+    );
+    lock_waiting.recv_timeout(WAIT).unwrap();
+    resume_index.send(()).unwrap();
+    assert_eq!(receive(&mut writer), crate::failure("search", "locked"));
+    assert_eq!(receive(&mut admin)["result"], json!({"locked":true}));
+    for (client, worker) in [(writer, writer_worker), (admin, admin_worker)] {
+        drop(client);
+        worker.join().unwrap();
+    }
+
+    let db = rusqlite::Connection::open(dir.join("memory.db")).unwrap();
+    db.key(None::<&str>, keys.load().unwrap().as_ref(), false)
+        .unwrap();
+    let indexes: u32 = db
+        .query_one(
+            "SELECT count(*) FROM sqlite_schema WHERE name GLOB 'lexical_*'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(indexes, 0);
+    db.close().unwrap();
+    let mut vault = Vault::unlock(&dir, &keys).unwrap();
+    assert_eq!(
+        vault
+            .search_checked(&project, "synthetic", 1, || Ok(()))
+            .unwrap()
+            .len(),
+        1
+    );
+}
