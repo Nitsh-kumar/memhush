@@ -336,6 +336,24 @@ fn check_cli_edits(
         let page: Value = serde_json::from_slice(&empty.stdout).unwrap();
         assert_eq!(page["facts"].as_array().unwrap().len(), 0);
     }
+    let denied = invoke(foreign, &["forget", fact], b"");
+    assert_eq!(denied.status.code(), Some(1));
+    assert_eq!(denied.stdout.len(), 0);
+    check_private(&denied.stderr);
+    assert_eq!(success(&["forget", fact], ""), json!({"forgotten":true}));
+    assert_eq!(
+        success(&["search"], "correction")["facts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    for method in ["history", "forget"] {
+        let gone = invoke(project, &[method, fact], b"");
+        assert_eq!(gone.status.code(), Some(1));
+        assert_eq!(gone.stdout.len(), 0);
+        check_private(&gone.stderr);
+    }
 }
 
 #[test]

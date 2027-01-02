@@ -230,6 +230,8 @@ fn write<T: serde::de::DeserializeOwned + Serialize>(
 ) -> io::Result<()> {
     let mut session = ProjectSession::open()?;
     let retry_input = match method {
+        // Purge must resolve lost replies through a fresh generation check.
+        WriteMethod::Purge => return Err(io::ErrorKind::InvalidInput.into()),
         WriteMethod::Pin => "IDs",
         WriteMethod::Forget => "fact ID",
         WriteMethod::Save | WriteMethod::Correct => "text",
